@@ -538,6 +538,17 @@ class TestRunner {
     }
   }
 
+  hasTargetsInRange(minNum, maxNum) {
+    if (!this.targetTcSet) return true;
+    for (const id of this.targetTcSet) {
+      const m = String(id).match(/^ATC-(\d+)$/);
+      if (!m) continue;
+      const n = Number(m[1]);
+      if (n >= minNum && n <= maxNum) return true;
+    }
+    return false;
+  }
+
   async runCase({ module, feature, title, severity = 'Medium', inputData = '-', expected, fn }) {
     this.counter += 1;
     const tcId = `ATC-${String(this.counter).padStart(3, '0')}`;
@@ -950,6 +961,11 @@ async function main() {
   const suiteStart = Date.now();
   const isRerunFailed = process.argv.includes('--rerun-failed');
   const isResume = process.argv.includes('--resume');
+  const casesArg = process.argv.find((a) => a.startsWith('--cases='));
+  const explicitCases = casesArg
+    ? casesArg.slice('--cases='.length).split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+    : null;
+  const isTargeted = isRerunFailed || Boolean(explicitCases && explicitCases.length > 0);
   const runner = new TestRunner();
   let priorBundle = null;
   let failedRerunBundle = null;
@@ -959,6 +975,10 @@ async function main() {
     runner.resultsByTcId = new Map(failedRerunBundle.existingRows.map((r) => [r.tcId, r]));
     runner.currentBatch = 'Run 3 (Targeted Failed Rerun)';
     console.log(`[Rerun Failed] Preserved ${failedRerunBundle.existingRows.length - failedRerunBundle.targetTcSet.size} passed cases; targeting ${failedRerunBundle.targetTcSet.size} failed cases: ${[...failedRerunBundle.targetTcSet].join(', ')}`);
+  } else if (explicitCases && explicitCases.length > 0) {
+    runner.targetTcSet = new Set(explicitCases);
+    runner.currentBatch = `Targeted (${explicitCases.join(', ')})`;
+    console.log(`[Targeted] Running ${explicitCases.length} case(s): ${explicitCases.join(', ')}`);
   } else if (isResume) {
     priorBundle = await loadPriorPassedFromReport(REPORT_PATH);
     runner.results.push(...priorBundle.preservedRows);
@@ -966,6 +986,9 @@ async function main() {
     runner.currentBatch = 'Run 2 (Targeted Rerun)';
     console.log(`[Resume] Preserved ${priorBundle.preservedRows.length} passed results (ATC-001..ATC-${String(runner.counter).padStart(3, '0')}); resuming from ATC-${String(runner.counter + 1).padStart(3, '0')}.`);
   }
+  const minTargetNum = runner.targetTcSet && runner.targetTcSet.size > 0
+    ? Math.min(...[...runner.targetTcSet].map((id) => Number(String(id).replace(/^ATC-/i, '')) || 999))
+    : 999;
   const udid = resolveTargetDevice();
   const isEmulator = udid.startsWith('emulator-');
   const deviceModel = adb(udid, ['shell', 'getprop', 'ro.product.model'], true) || udid;
@@ -984,8 +1007,12 @@ async function main() {
   const tempXrayPath = path.join(isolatedBackend.tempRoot, 'appium_e2e_dental_xray.png');
   createGrayscaleXrayPng(tempXrayPath, 256, 256);
   const deviceXrayPath = '/sdcard/Pictures/appium_e2e_xray.png';
+  const deviceDownloadXrayPath = '/sdcard/Download/appium_e2e_xray.png';
   adb(udid, ['push', tempXrayPath, deviceXrayPath], true);
+  adb(udid, ['push', tempXrayPath, deviceDownloadXrayPath], true);
   adb(udid, ['shell', 'am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', `file://${deviceXrayPath}`], true);
+  adb(udid, ['shell', 'am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', `file://${deviceDownloadXrayPath}`], true);
+  adb(udid, ['shell', 'content', 'call', '--uri', 'content://media/external/file', '--method', 'scan_volume', '--arg', 'external_primary'], true);
 
   // Wake display cleanly and reset EndoVisionPrefs (without losing backed-up savedPrefsXml)
   adb(udid, ['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], true);
@@ -1181,54 +1208,150 @@ async function main() {
   };
 
   const attachXrayViaPicker = async () => {
-    await tapByText('Files');
-    await sleep(1600);
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const pkg = await driver.getCurrentPackage();
-      const xml = await getXml();
-      if (pkg === APP_PACKAGE && hasText(xml, 'Remove Image')) return true;
-      if (xml.includes('appium_e2e_xray')) {
-        await tapByText('appium_e2e_xray', true);
-        await sleep(800);
-        continue;
+    const isAttachedInApp = async () => {
+      const pkg = await driver.getCurrentPackage().catch(() => '');
+      if (pkg !== APP_PACKAGE) return false;
+      const xml = await getXml().catch(() => '');
+      return hasText(xml, 'Remove Image');
+    };
+
+    const waitAttachedInApp = async (timeoutMs = 3500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await isAttachedInApp()) return true;
+        await sleep(250);
       }
-      // Android 15 Photo Picker: clickable container View wraps child with content-desc="Photo taken..."
-      const pickerTiles = await driver.$$('//android.view.View[@clickable="true" and .//*[starts-with(@content-desc,"Photo") or starts-with(@content-desc,"Image")]]');
-      if (pickerTiles.length > 0) {
-        await pickerTiles[0].click().catch(() => {});
-        await sleep(900);
-        const doneBtns = await driver.$$('//*[contains(@text,"Add") or contains(@text,"Done") or contains(@text,"Select") or @content-desc="Done"]');
-        if (doneBtns.length > 0) await doneBtns[0].click().catch(() => {});
-        await sleep(800);
-        continue;
+      return false;
+    };
+
+    const tapPickerConfirmIfPresent = async () => {
+      const pkg = await driver.getCurrentPackage().catch(() => '');
+      if (pkg === APP_PACKAGE) return false;
+      const btns = await driver.$$(
+        '//*[(@clickable="true" or parent::*[@clickable="true"]) and (' +
+        '@text="Add" or @text="ADD" or starts-with(@text,"Add (") or ' +
+        '@text="Done" or @text="DONE" or @content-desc="Done" or ' +
+        '@text="Select" or @text="SELECT" or @text="Open" or @text="OPEN"' +
+        ')]'
+      );
+      if (btns.length > 0) {
+        await btns[btns.length - 1].click().catch(() => {});
+        return true;
       }
-      // DocumentsUI / legacy media picker items
-      const mediaItems = await driver.$$('//*[contains(@content-desc,"Photo") or contains(@content-desc,"Image") or contains(@content-desc,".png")][@clickable="true"]');
-      if (mediaItems.length > 0) {
-        await mediaItems[0].click().catch(() => {});
-        await sleep(700);
-        const doneBtns = await driver.$$('//*[contains(@text,"Add") or contains(@text,"Done") or contains(@text,"Select") or @content-desc="Done"]');
-        if (doneBtns.length > 0) await doneBtns[0].click().catch(() => {});
-        await sleep(700);
-        continue;
-      }
-      const thumbs = await driver.$$('android.widget.ImageView');
-      if (thumbs.length > 0) {
-        await thumbs[thumbs.length - 1].click().catch(() => {});
-        await sleep(700);
-        const doneBtns = await driver.$$('//*[contains(@text,"Add") or contains(@text,"Done") or contains(@text,"Select") or @content-desc="Done"]');
-        if (doneBtns.length > 0) await doneBtns[0].click().catch(() => {});
-        await sleep(700);
-      }
+      return false;
+    };
+
+    const curXml = await getXml().catch(() => '');
+    if (hasText(curXml, 'Remove Image')) return true;
+    if (!hasText(curXml, 'Files')) {
+      await scrollToText('Files', 3).catch(() => {});
     }
-    if ((await driver.getCurrentPackage()) === APP_PACKAGE && hasText(await getXml(), 'Remove Image')) {
+    await tapByText('Files');
+
+    // Wait for Android file/photo picker activity to open before inspecting nodes
+    const openDeadline = Date.now() + 4500;
+    while (Date.now() < openDeadline) {
+      const pkg = await driver.getCurrentPackage().catch(() => '');
+      if (pkg !== APP_PACKAGE) break;
+      if (hasText(await getXml().catch(() => ''), 'Remove Image')) return true;
+      await sleep(250);
+    }
+    await sleep(500);
+
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (await isAttachedInApp()) return true;
+      const pkg = await driver.getCurrentPackage().catch(() => '');
+      const xml = await getXml().catch(() => '');
+
+      if (pkg !== APP_PACKAGE) {
+        if (xml.includes('appium_e2e_xray')) {
+          await tapByText('appium_e2e_xray', true).catch(() => {});
+          await sleep(500);
+          await tapPickerConfirmIfPresent();
+          if (await waitAttachedInApp(3000)) return true;
+          continue;
+        }
+
+        // Android 14/15 Photo Picker: clickable container View wraps child with content-desc="Photo taken..."
+        const pickerTiles = await driver.$$('//android.view.View[@clickable="true" and .//*[starts-with(@content-desc,"Photo") or starts-with(@content-desc,"Image")]]');
+        if (pickerTiles.length > 0) {
+          await pickerTiles[0].click().catch(() => {});
+          await sleep(500);
+          await tapPickerConfirmIfPresent();
+          if (await waitAttachedInApp(3000)) return true;
+          continue;
+        }
+
+        // DocumentsUI / media picker labeled items
+        const mediaItems = await driver.$$('//*[(contains(@content-desc,"Photo") or contains(@content-desc,"Image") or contains(@content-desc,".png") or contains(@content-desc,".jpg") or contains(@content-desc,"xray")) and @clickable="true"]');
+        if (mediaItems.length > 0) {
+          await mediaItems[0].click().catch(() => {});
+          await sleep(500);
+          await tapPickerConfirmIfPresent();
+          if (await waitAttachedInApp(3000)) return true;
+          continue;
+        }
+
+        // DocumentsUI directory list item containers
+        const docItems = await driver.$$('//*[@resource-id="com.android.documentsui:id/dir_list" or @resource-id="com.google.android.documentsui:id/dir_list"]/*[@clickable="true"]');
+        if (docItems.length > 0) {
+          await docItems[0].click().catch(() => {});
+          await sleep(500);
+          await tapPickerConfirmIfPresent();
+          if (await waitAttachedInApp(3000)) return true;
+          continue;
+        }
+
+        // Fallback: large image thumbnail inside content area (skip small toolbar icons)
+        const { height } = await driver.getWindowRect();
+        const thumbs = await driver.$$('android.widget.ImageView');
+        let tappedThumb = false;
+        for (let ti = thumbs.length - 1; ti >= 0; ti -= 1) {
+          try {
+            const loc = await thumbs[ti].getLocation();
+            const sz = await thumbs[ti].getSize();
+            if (loc.y >= Math.round(height * 0.18) && sz.width >= 48 && sz.height >= 48) {
+              await thumbs[ti].click();
+              tappedThumb = true;
+              break;
+            }
+          } catch (_) {}
+        }
+        if (tappedThumb) {
+          await sleep(500);
+          await tapPickerConfirmIfPresent();
+          if (await waitAttachedInApp(3000)) return true;
+          continue;
+        }
+
+        // Navigate DocumentsUI drawer if initial directory is empty
+        if (hasText(xml, 'No items') || hasText(xml, 'Nothing here')) {
+          const showRoots = await driver.$('//*[@content-desc="Show roots"]').catch(() => null);
+          if (showRoots && await showRoots.isExisting().catch(() => false)) {
+            await showRoots.click().catch(() => {});
+            await sleep(500);
+          }
+          for (const folder of ['Pictures', 'Images', 'Downloads']) {
+            const fXml = await getXml().catch(() => '');
+            if (hasText(fXml, folder)) {
+              await tapByText(folder, false, false, 1500).catch(() => {});
+              await sleep(600);
+              break;
+            }
+          }
+        }
+      }
+      await sleep(400);
+    }
+
+    if (await waitAttachedInApp(4500)) {
       return true;
     }
-    while ((await driver.getCurrentPackage()) !== APP_PACKAGE) {
+    while ((await driver.getCurrentPackage().catch(() => APP_PACKAGE)) !== APP_PACKAGE) {
       await driver.back().catch(() => {});
       await sleep(400);
     }
-    return false;
+    return waitAttachedInApp(1500);
   };
 
   const welcomeAndSkipToLogin = async () => {
@@ -1311,10 +1434,10 @@ async function main() {
 
   let fatalError = null;
   try {
-    if (!isResume && !isRerunFailed) {
-      // =========================================================================
-      // MODULE 1: SPLASH, WELCOME & ONBOARDING FLOW (18 CASES)
-      // =========================================================================
+    const enterUploadModuleFromTop = isTargeted && minTargetNum >= 174 && minTargetNum <= 198;
+    const enterAtAiResultOrResume = isResume || (isTargeted && minTargetNum >= 199);
+
+    if (!enterAtAiResultOrResume) {
       if (!backendHealth || !backendHealth.ok) {
         throw new Error(`Isolated Appium backend health check failed before suite start: ${JSON.stringify(backendHealth)}`);
       }
@@ -1347,7 +1470,33 @@ async function main() {
         await sleep(1000);
       }
       await waitForText(/Welcome to|AI PRECISION|Get Started/, 20000);
-    await sleep(700);
+      await sleep(700);
+    }
+
+    if (enterUploadModuleFromTop) {
+      runner.counter = 173;
+      const regRes = await httpJson('POST', `${isolatedBackend.backendUrl}/api/auth/register`, {
+        email: testEmail,
+        password: testPass
+      });
+      await httpJson('POST', `${isolatedBackend.backendUrl}/api/auth/profile`, {
+        name: testName,
+        age: '32',
+        gender: 'Female',
+        phone: '9876543210',
+        hospital: testHospital,
+        specialization: 'Endodontics',
+        experience: '7'
+      }, regRes.token);
+      await welcomeAndSkipToLogin();
+      await setEdit(0, testEmail);
+      await setEdit(1, testPass);
+      await tapByText('Login');
+      await waitForText(/Patients Scanned/, 12000);
+      console.log(`[Targeted] Isolated clinician ready for Module 6 (${[...runner.targetTcSet].join(', ')}).`);
+    }
+
+    if (!enterAtAiResultOrResume && !enterUploadModuleFromTop) {
     const welcomeXml = await getXml();
 
     const module1Checks = [
@@ -2199,6 +2348,9 @@ async function main() {
       });
     }
 
+    }
+
+    if (!enterAtAiResultOrResume) {
     // =========================================================================
     // MODULE 6: UPLOAD X-RAY PAGE, BUTTONS FIX & FORM VALIDATION (28 CASES)
     // =========================================================================
@@ -2268,7 +2420,23 @@ async function main() {
       inputData: 'Tap Remove Image',
       expected: 'Files & Camera buttons return cleanly',
       fn: async () => {
-        assert.ok(xrayAttached, 'Requires attached radiograph');
+        let curXml = await getXml();
+        if (!hasText(curXml, 'Remove Image')) {
+          // Ensure deterministic prerequisite: attach an image first if none is currently shown
+          if (!hasText(curXml, 'Files')) {
+            for (let s = 0; s < 5; s += 1) {
+              await swipeVertical(0.76, 0.28);
+              await sleep(180);
+              curXml = await getXml();
+              if (hasText(curXml, 'Remove Image') || hasText(curXml, 'Files')) break;
+            }
+          }
+          if (!hasText(curXml, 'Remove Image')) {
+            const attached = await attachXrayViaPicker();
+            assert.ok(attached, 'Prerequisite failed: could not attach radiograph before Remove Image');
+            xrayAttached = true;
+          }
+        }
         await tapByText('Remove Image');
         const xml = await waitForText(/Files/);
         assert.ok(hasText(xml, 'Files') && hasText(xml, 'Camera'));
@@ -2301,7 +2469,13 @@ async function main() {
       ['Maya', 'P-13', '35', '', 'Submit remains blocked without Image']
     ];
 
-    await swipeVertical(0.25, 0.8);
+    if (!isTargeted || runner.hasTargetsInRange(178, 197)) {
+      if (hasText(await getXml(), 'Remove Image')) {
+        await tapByText('Remove Image').catch(() => {});
+        await waitForText(/Files/, 4000).catch(() => {});
+      }
+      await swipeVertical(0.25, 0.8);
+    }
     for (const [pn, pid, ageVal, _, desc] of uploadValidationCases) {
       await runner.runCase({
         module: 'Upload X-Ray & Validation',
@@ -2347,6 +2521,18 @@ async function main() {
         await tapByText('Male');
         await setEdit(4, 'RCT Tooth 46');
 
+        // Ensure upload card is reset to Files/Camera if a previous case left Remove Image visible
+        let uploadAreaXml = await getXml();
+        for (let s = 0; s < 6 && !hasText(uploadAreaXml, 'Files') && !hasText(uploadAreaXml, 'Remove Image'); s += 1) {
+          await swipeVertical(0.76, 0.28);
+          await sleep(180);
+          uploadAreaXml = await getXml();
+        }
+        if (hasText(uploadAreaXml, 'Remove Image')) {
+          await tapByText('Remove Image');
+          await waitForText(/Files/, 5000);
+        }
+
         // Scroll to Files button and attach PNG
         await scrollToText('Files');
         const attached = await attachXrayViaPicker();
@@ -2357,7 +2543,7 @@ async function main() {
       }
     });
     } else {
-      if (isRerunFailed) {
+      if (isTargeted) {
         // Advance counter identically past ATC-001..ATC-198 so IDs align 1:1
         runner.counter = 198;
       }
@@ -2402,14 +2588,14 @@ async function main() {
       assert.ok(attached, 'Prerequisite failed: could not attach radiograph');
       await scrollToText('Analyze X-ray');
       assert.equal(await isButtonEnabled('Analyze X-ray'), true);
-      if (isRerunFailed) {
-        // Complete inference prerequisite so AI Scan Result screen is live for ATC-208+
+      if (isTargeted && minTargetNum >= 200) {
+        // Complete inference prerequisite so AI Scan Result screen is live for ATC-200+
         await tapByText('Analyze X-ray');
         const resXml = await waitForText(/Radiographic Evaluation Metrics|AI Analysis Complete|Retry Analysis/, 90000);
         androidInferenceOk = hasText(resXml, /Radiographic Evaluation Metrics|AI Analysis Complete/);
         assert.ok(androidInferenceOk, 'Prerequisite U-Net inference failed before targeted rerun');
         await scrollToText('Radiographic Evaluation Metrics', 5);
-        console.log(`[Rerun Failed] Prerequisite scan #APP-701 ready on AI Scan Result.`);
+        console.log(`[Targeted] Prerequisite scan #APP-701 ready on AI Scan Result.`);
       } else {
         console.log(`[Resume] Prerequisite Upload form ready (${testEmail}); starting live ATC-199.`);
       }
@@ -2435,7 +2621,7 @@ async function main() {
     // =========================================================================
     // MODULE 7: AI SCAN RESULT SCREEN VERIFICATION (18 CASES)
     // =========================================================================
-    const aiResultXmlTop = await getXml();
+    const aiResultXmlTop = (!isTargeted || runner.hasTargetsInRange(200, 217)) ? await getXml() : '';
     const aiResultChecks = [
       ['Result Toolbar', 'AI Scan Result title and Back icon displayed', async () => {
         assert.ok(hasText(aiResultXmlTop, 'AI Scan Result'));
@@ -2678,7 +2864,7 @@ async function main() {
     // =========================================================================
     // MODULE 9: CLINICAL HISTORY / RECORDS & SEARCH MATRIX (26 CASES)
     // =========================================================================
-    if (!isRerunFailed) {
+    if (!isTargeted || runner.hasTargetsInRange(236, 261)) {
       await safeGoToTab('Home', /Patients Scanned/);
     }
 
@@ -2696,7 +2882,7 @@ async function main() {
       }
     });
 
-    if (!isRerunFailed) {
+    if (!isTargeted || runner.hasTargetsInRange(237, 261)) {
       await safeGoToTab('Records', /Radiographic Logs/);
     }
 
@@ -2820,11 +3006,13 @@ async function main() {
     // =========================================================================
     // MODULE 10: CLINICAL ANALYTICS & CLINICAL ALERTS INBOX (20 CASES)
     // =========================================================================
-    await safeGoToTab('Analytics', /Clinical Analytics/);
-    if (isRerunFailed) {
-      await tapByText(`#${appPatientId}`);
-      await waitForText(/INTERACTIVE DENTAL CHART/);
-      await sleep(500);
+    if (!isTargeted || runner.hasTargetsInRange(262, 281)) {
+      await safeGoToTab('Analytics', /Clinical Analytics/);
+      if (isTargeted) {
+        await tapByText(`#${appPatientId}`);
+        await waitForText(/INTERACTIVE DENTAL CHART/);
+        await sleep(500);
+      }
     }
 
     const analyticsAndAlertsChecks = [
@@ -2900,7 +3088,7 @@ async function main() {
       }],
       ['Analytics Search Clear', 'Tapping Clear resets Clinical Analytics search back to Idle state', async () => {
         await scrollUpToText('Search', 6);
-        if (isRerunFailed && !hasText(await getXml(), 'content-desc="Clear"')) {
+        if (isTargeted && !hasText(await getXml(), 'content-desc="Clear"')) {
           await tapByText(`#${appPatientId}`);
           await waitForText(/INTERACTIVE DENTAL CHART/);
           await scrollUpToText('Search', 6);
@@ -2991,7 +3179,7 @@ async function main() {
     // =========================================================================
     // MODULE 11: PROFILE, EDIT PROFILE & SETTINGS SUBPAGES (38 CASES)
     // =========================================================================
-    if (!isRerunFailed) {
+    if (!isTargeted || runner.hasTargetsInRange(282, 304)) {
       await safeGoToTab('Settings', /SYSTEM CONFIGURATIONS/);
     }
 
@@ -3207,7 +3395,7 @@ async function main() {
     }
 
     // Logout cancel + confirm + Multi-account isolation + Relaunch persistence (18 cases)
-    if (!isRerunFailed) {
+    if (!isTargeted || runner.hasTargetsInRange(305, 322)) {
       await safeGoToTab('Settings', /SYSTEM CONFIGURATIONS/);
     }
     const multiAccountChecks = [
@@ -3357,7 +3545,7 @@ async function main() {
       });
     }
 
-    if (runner.counter < 300) {
+    if (runner.counter < 300 && !(explicitCases && explicitCases.length > 0)) {
       throw new Error(`Expected >= 300 Appium test cases, executed ${runner.counter}`);
     }
   } catch (err) {
@@ -3376,6 +3564,7 @@ async function main() {
     adb(udid, ['shell', 'am', 'force-stop', APP_PACKAGE], true);
     adb(udid, ['shell', 'cmd', 'uimode', 'night', 'no'], true);
     adb(udid, ['shell', 'rm', '-f', deviceXrayPath], true);
+    adb(udid, ['shell', 'rm', '-f', deviceDownloadXrayPath], true);
     adb(udid, ['shell', 'rm', '-f', '/data/local/tmp/EndoVisionPrefs.xml'], true);
     if (!isEmulator) {
       adb(udid, ['reverse', 'tcp:5000', 'tcp:5000'], true);
