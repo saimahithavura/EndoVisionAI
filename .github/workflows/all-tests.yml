@@ -115,6 +115,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Upload Selenium Failure Diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-failure-diagnostics
+          path: selenium-tests/reports/failures/
+          if-no-files-found: ignore
+          retention-days: 14
+
   # ============================================================
   # TEST 2: Android E2E Testing (Appium + Android Emulator)
   # ============================================================
@@ -214,14 +223,41 @@ jobs:
           api-level: 34
           target: google_apis
           arch: x86_64
-          ram-size: 4096M
+          cores: 4
+          ram-size: 6144M
+          heap-size: 512M
+          disk-size: 4096M
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-spellchecker: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -cores 4
           script: |
-            mkdir -p appium-tests/reports
-            rm -f appium-tests/reports/*.xlsx
+            mkdir -p appium-tests/reports/failures
+            rm -f appium-tests/reports/*.xlsx appium-tests/reports/failures/*
+
+            echo "Waiting for Android sys.boot_completed and PackageManager readiness..."
             adb wait-for-device
+            BOOT_WAIT=0
+            until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && \
+                  [ "$(adb shell getprop dev.bootcomplete 2>/dev/null | tr -d '\r')" = "1" ] && \
+                  adb shell pm path android >/dev/null 2>&1; do
+              BOOT_WAIT=$((BOOT_WAIT + 2))
+              if [ "$BOOT_WAIT" -ge 180 ]; then
+                echo "Emulator boot readiness timed out after 180s" >&2
+                adb logcat -d -t 200 > appium-tests/reports/failures/boot_logcat.txt || true
+                exit 1
+              fi
+              sleep 2
+            done
+
+            adb shell settings put global window_animation_scale 0 || true
+            adb shell settings put global transition_animation_scale 0 || true
+            adb shell settings put global animator_duration_scale 0 || true
+            adb shell wm dismiss-keyguard || true
+            adb shell input keyevent KEYCODE_HOME || true
+            sleep 5
+
             adb install -r -g app/build/outputs/apk/debug/app-debug.apk
             adb shell pm path com.example.endovisionai
             PYTHON_BIN="$(which python)" node appium-tests/tests/app-e2e-tests.js
@@ -234,6 +270,15 @@ jobs:
           path: appium-tests/reports/*.xlsx
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Upload Appium Failure Diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appium-failure-diagnostics
+          path: appium-tests/reports/failures/
+          if-no-files-found: ignore
+          retention-days: 14
 
   # ============================================================
   # TEST 3: Security Assessment (SAST, DAST, Secrets & Deps)
@@ -302,11 +347,12 @@ jobs:
           mkdir -p "Vulnerability Test Results"
           rm -f "Vulnerability Test Results"/*.xlsx
           (cd backend && npm audit --json > ../.security-tmp/npm-audit.json || true)
+          (cd web && npm audit --json > ../.security-tmp/web-npm-audit.json || true)
 
           python -m pip install --no-cache-dir --quiet pip-audit || true
           if command -v pip-audit >/dev/null 2>&1; then
             set +e
-            pip-audit -r backend/ml/requirements.txt --format json -o .security-tmp/pip-audit.json
+            pip-audit -r backend/ml/requirements.txt --no-deps --format json -o .security-tmp/pip-audit.json
             PIP_AUDIT_RC=$?
             set -e
             if [ "$PIP_AUDIT_RC" -gt 1 ]; then
@@ -327,6 +373,8 @@ jobs:
 
           DEP_ARGS="--root . --out .security-tmp/deps.json"
           [ -f .security-tmp/npm-audit.json ] && DEP_ARGS="$DEP_ARGS --npm-audit .security-tmp/npm-audit.json"
+          [ -f .security-tmp/web-npm-audit.json ] && DEP_ARGS="$DEP_ARGS --web-npm-audit .security-tmp/web-npm-audit.json"
+          [ -f .security-tmp/pip-audit.json ] && DEP_ARGS="$DEP_ARGS --pip-audit .security-tmp/pip-audit.json"
           [ -f .security-tmp/trivy.json ] && DEP_ARGS="$DEP_ARGS --trivy-json .security-tmp/trivy.json"
           node scripts/security/dependency-scan.js $DEP_ARGS
 

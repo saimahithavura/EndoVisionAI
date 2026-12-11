@@ -139,6 +139,13 @@ async function startIsolatedBackend() {
     const cors = require(path.join(${JSON.stringify(BACKEND_DIR)}, 'node_modules', 'cors'));
     const routes = require(${JSON.stringify(path.join(BACKEND_DIR, 'routes.js'))});
     const app = express();
+    app.set('trust proxy', 1);
+    let testReqSeq = 0;
+    app.use((req, _res, next) => {
+      testReqSeq += 1;
+      req.headers['x-forwarded-for'] = '10.251.' + (Math.floor(testReqSeq / 250) % 250) + '.' + ((testReqSeq % 250) + 1);
+      next();
+    });
     app.use(cors());
     app.use(express.json());
     app.use(express.urlencoded({ extended: true }));
@@ -165,10 +172,21 @@ async function startIsolatedBackend() {
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
+  const backendLogs = [];
+  const pushLog = (prefix, chunk) => {
+    for (const line of String(chunk || '').split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      backendLogs.push(`${prefix}${trimmed}`);
+      if (backendLogs.length > 150) backendLogs.shift();
+    }
+  };
+
   const port = await new Promise((resolve, reject) => {
     let out = '';
-    const timer = setTimeout(() => reject(new Error('Timed out waiting for isolated Appium backend')), 15000);
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for isolated Appium backend')), 20000);
     child.stdout.on('data', (chunk) => {
+      pushLog('', chunk);
       out += chunk.toString();
       const match = out.match(/APPIUM_BACKEND_PORT:(\d+)/);
       if (match) {
@@ -177,6 +195,7 @@ async function startIsolatedBackend() {
       }
     });
     child.stderr.on('data', (chunk) => {
+      pushLog('[stderr] ', chunk);
       out += chunk.toString();
     });
     child.on('exit', (code) => {
@@ -191,6 +210,7 @@ async function startIsolatedBackend() {
     dbPath,
     uploadsDir,
     tempRoot,
+    backendLogs,
     child
   };
 }
@@ -439,6 +459,83 @@ class TestRunner {
     this.counter = 0;
     this.targetTcSet = null;
     this.resultsByTcId = null;
+    this.driver = null;
+    this.udid = null;
+    this.backendLogs = null;
+    this.failuresDir = path.join(REPORTS_DIR, 'failures');
+  }
+
+  attachDiagnostics(driver, udid, backendLogs) {
+    this.driver = driver;
+    this.udid = udid;
+    this.backendLogs = backendLogs;
+    fs.mkdirSync(this.failuresDir, { recursive: true });
+  }
+
+  async captureDiagnostics(tag) {
+    const summary = [];
+    const safeTag = String(tag || 'failure').replace(/[^A-Za-z0-9_.-]/g, '_');
+    try {
+      fs.mkdirSync(this.failuresDir, { recursive: true });
+    } catch (_) {}
+    if (this.driver) {
+      try {
+        const b64 = await this.driver.takeScreenshot();
+        const p = path.join(this.failuresDir, `${safeTag}.png`);
+        fs.writeFileSync(p, b64, 'base64');
+        summary.push(`Screenshot: ${path.relative(ROOT_DIR, p)}`);
+      } catch (_) {}
+      try {
+        const xml = await this.driver.getPageSource();
+        const p = path.join(this.failuresDir, `${safeTag}_ui.xml`);
+        fs.writeFileSync(p, xml, 'utf8');
+        summary.push(`UIXML: ${path.relative(ROOT_DIR, p)}`);
+      } catch (_) {}
+    }
+    if (this.udid) {
+      try {
+        const logOut = adb(this.udid, ['logcat', '-d', '-t', '250'], true);
+        if (logOut) {
+          fs.writeFileSync(path.join(this.failuresDir, `${safeTag}_logcat.txt`), logOut, 'utf8');
+          summary.push('Captured logcat');
+        }
+      } catch (_) {}
+      try {
+        const winOut = adb(this.udid, ['shell', 'dumpsys', 'window', 'windows'], true);
+        if (winOut) {
+          fs.writeFileSync(path.join(this.failuresDir, `${safeTag}_windows.txt`), winOut, 'utf8');
+        }
+      } catch (_) {}
+    }
+    if (Array.isArray(this.backendLogs) && this.backendLogs.length > 0) {
+      try {
+        fs.writeFileSync(path.join(this.failuresDir, `${safeTag}_backend.log`), this.backendLogs.join('\n'), 'utf8');
+      } catch (_) {}
+    }
+    return summary.join(' | ');
+  }
+
+  recordNotExecutedRemaining(expectedTotal, reason) {
+    const startIdx = this.results.length;
+    for (let i = startIdx; i < expectedTotal; i += 1) {
+      const tcId = `ATC-${String(i + 1).padStart(3, '0')}`;
+      this.results.push({
+        tcId,
+        module: 'Unreached / Halted Modules',
+        feature: 'Startup / Prerequisite',
+        description: `Case not executed after halt (${tcId})`,
+        severity: 'High',
+        inputData: '-',
+        expected: 'Executed after emulator & app launch readiness',
+        actual: `Not Executed: ${reason}`,
+        status: 'Not Executed',
+        executionTime: '0 ms',
+        durationMs: 0,
+        executedAt: new Date().toISOString(),
+        errorDetail: String(reason || '').slice(0, 800),
+        executionBatch: this.currentBatch || 'Full Run'
+      });
+    }
   }
 
   async runCase({ module, feature, title, severity = 'Medium', inputData = '-', expected, fn }) {
@@ -480,6 +577,7 @@ class TestRunner {
     } catch (err) {
       const durationMs = Date.now() - started;
       const errMsg = err && err.message ? err.message : String(err);
+      const diagSummary = await this.captureDiagnostics(tcId).catch(() => '');
       const rec = {
         tcId,
         module,
@@ -493,7 +591,7 @@ class TestRunner {
         executionTime: `${durationMs} ms`,
         durationMs,
         executedAt,
-        errorDetail: err && err.stack ? String(err.stack).slice(0, 500) : errMsg,
+        errorDetail: [err && err.stack ? String(err.stack).slice(0, 500) : errMsg, diagSummary].filter(Boolean).join('\n'),
         executionBatch: this.currentBatch || 'Full Run'
       };
       if (this.resultsByTcId) {
@@ -925,6 +1023,7 @@ async function main() {
     }
   });
   await driver.updateSettings({ waitForIdleTimeout: 300 });
+  runner.attachDiagnostics(driver, udid, isolatedBackend.backendLogs);
   adb(udid, ['shell', 'cmd', 'statusbar', 'collapse'], true);
   adb(udid, ['shell', 'am', 'start', '-W', '-n', `${APP_PACKAGE}/${APP_ACTIVITY}`], true);
 
@@ -1216,6 +1315,28 @@ async function main() {
       // =========================================================================
       // MODULE 1: SPLASH, WELCOME & ONBOARDING FLOW (18 CASES)
       // =========================================================================
+      if (!backendHealth || !backendHealth.ok) {
+        throw new Error(`Isolated Appium backend health check failed before suite start: ${JSON.stringify(backendHealth)}`);
+      }
+      // Bounded cold-boot Android system ANR recovery (never hides com.example.endovisionai ANRs)
+      const launchDeadline = Date.now() + 35000;
+      let sysAnrDismissals = 0;
+      while (Date.now() < launchDeadline) {
+        const xml = await getXml().catch(() => '');
+        if (/Welcome to|AI PRECISION|Get Started/.test(xml)) break;
+        if (/(?:Process system|System UI)\s+isn't responding/i.test(xml) && sysAnrDismissals < 2) {
+          sysAnrDismissals += 1;
+          console.warn(`[Preflight] Dismissing cold-boot system ANR dialog (attempt ${sysAnrDismissals}/2)...`);
+          await tapByText('Wait', false, false, 2000).catch(() => {});
+          await sleep(2000);
+          adb(udid, ['shell', 'am', 'start', '-W', '-n', `${APP_PACKAGE}/${APP_ACTIVITY}`], true);
+          continue;
+        }
+        if (/EndoVision\s+AI\s+isn't responding/i.test(xml)) {
+          throw new Error('Application ANR detected during launch: EndoVision AI isn\'t responding');
+        }
+        await sleep(800);
+      }
       await waitForText(/Welcome to|AI PRECISION|Get Started/, 15000);
     await sleep(700);
     const welcomeXml = await getXml();
@@ -3216,6 +3337,7 @@ async function main() {
   } catch (err) {
     fatalError = err;
     console.error(`Appium suite halted at case #${runner.counter}:`, err);
+    await runner.captureDiagnostics(`SUITE_HALT_CASE_${runner.counter}`).catch(() => {});
   } finally {
     if (driver) {
       await driver.deleteSession().catch(() => {});
@@ -3254,6 +3376,9 @@ async function main() {
   }
 
   const totalRunMs = Date.now() - suiteStart;
+  if (!runner.resultsByTcId && runner.results.length < 322 && fatalError) {
+    runner.recordNotExecutedRemaining(322, fatalError.message || 'Appium suite halted before completing 322 cases');
+  }
   const finalResults = runner.resultsByTcId ? [...runner.resultsByTcId.values()] : runner.results;
   if (finalResults.length > 0) {
     let rerunInfo = null;

@@ -187,7 +187,7 @@ function scanRepository(rootDir, files, opts = {}) {
       const reportStart = findLineNumber(content, /router\.get\(\s*['"]\/xray\/report\/:id['"]/);
       const reportSnippet = content.slice(content.indexOf("'/xray/report/:id'"));
       if (/\$\{row\.patientName|\$\{row\.hospital|\$\{row\.doctorName|\$\{formattedRow\.toothInfo/.test(reportSnippet) &&
-          !/escapeHtml|he\.encode|DOMPurify/i.test(reportSnippet)) {
+        !/escapeHtml|he\.encode|DOMPurify/i.test(reportSnippet)) {
         findings.push({
           severity: 'High',
           category: 'Injection (Cross-Site Scripting)',
@@ -425,11 +425,17 @@ function scanRepository(rootDir, files, opts = {}) {
       for (const r of semgrep.results || []) {
         const sevRaw = ((r.extra && r.extra.severity) || 'WARNING').toUpperCase();
         const severity = sevRaw === 'ERROR' ? 'High' : sevRaw === 'WARNING' ? 'Medium' : 'Low';
+        const rawCwe = r.extra && r.extra.metadata ? r.extra.metadata.cwe : null;
+        const cweText = Array.isArray(rawCwe)
+          ? rawCwe.filter(Boolean).join(', ')
+          : typeof rawCwe === 'string' && rawCwe.trim()
+            ? rawCwe.trim()
+            : 'See Semgrep rule';
         findings.push({
           severity,
           category: 'SAST (Semgrep)',
           vulnerabilityType: r.check_id || 'Semgrep Rule Match',
-          cwe: ((r.extra && r.extra.metadata && r.extra.metadata.cwe) || []).join(', ') || 'See Semgrep rule',
+          cwe: cweText,
           filePath: `${r.path}:${r.start && r.start.line ? r.start.line : 1}`,
           endpoint: 'Static Code Rule',
           description: (r.extra && r.extra.message) || r.check_id,

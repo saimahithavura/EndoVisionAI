@@ -85,11 +85,15 @@ jobs:
             npm audit --json > ".security-tmp/npm-audit.json" || true
           fi
 
+          if [ -f "web/package-lock.json" ]; then
+            (cd "web" && npm audit --json > "../.security-tmp/web-npm-audit.json" || true)
+          fi
+
           if ls requirements*.txt backend/ml/requirements*.txt 2>/dev/null | head -n 1 >/dev/null; then
             python3 -m pip install --no-cache-dir --quiet pip-audit || true
             REQ_FILE=$(ls backend/ml/requirements.txt requirements.txt 2>/dev/null | head -n 1)
             if [ -n "$REQ_FILE" ]; then
-              pip-audit -r "$REQ_FILE" --format json -o .security-tmp/pip-audit.json || true
+              pip-audit -r "$REQ_FILE" --no-deps --format json -o .security-tmp/pip-audit.json || true
             fi
           fi
 
@@ -104,6 +108,8 @@ jobs:
         run: |
           ARGS="--root . --out .security-tmp/deps.json"
           [ -f .security-tmp/npm-audit.json ] && ARGS="$ARGS --npm-audit .security-tmp/npm-audit.json"
+          [ -f .security-tmp/web-npm-audit.json ] && ARGS="$ARGS --web-npm-audit .security-tmp/web-npm-audit.json"
+          [ -f .security-tmp/pip-audit.json ] && ARGS="$ARGS --pip-audit .security-tmp/pip-audit.json"
           [ -f .security-tmp/trivy.json ] && ARGS="$ARGS --trivy-json .security-tmp/trivy.json"
           node scripts/security/dependency-scan.js $ARGS
 

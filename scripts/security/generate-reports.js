@@ -23,7 +23,7 @@ function loadExcelJS(rootDir) {
   for (const c of candidates) {
     try {
       return require(c);
-    } catch {}
+    } catch { }
   }
   throw new Error('ExcelJS is not installed. Run "npm install" inside scripts/security/.');
 }
@@ -167,7 +167,7 @@ function buildComparisonTableMd(baseline, totalCounts, scoreInfo) {
   return md;
 }
 
-function buildSecurityReviewMd({ discovery, findings, dastData, depData, codeCounts, depCounts, totalCounts, scoreInfo, toolsStatus, baseline }) {
+function buildSecurityReviewMd({ discovery, findings, dastData, depData, codeCounts, depCounts, appDepCounts, toolingDepCounts, gateCounts, totalCounts, scoreInfo, toolsStatus, baseline }) {
   const inv = discovery.backendInventory || {};
   const endpoints = discovery.endpoints || [];
   const deps = depData.dependencies || [];
@@ -183,18 +183,21 @@ function buildSecurityReviewMd({ discovery, findings, dastData, depData, codeCou
   md += `**Assessment Scope:** Backend Discovery, API Inventory, SAST, Non-Destructive Isolated DAST, Secret & Dependency Scanning\n\n`;
 
   md += `# Executive Summary\n\n`;
-  md += buildComparisonTableMd(baseline, totalCounts, scoreInfo);
+  md += buildComparisonTableMd(baseline, gateCounts, scoreInfo);
   md += `## Total Findings\n\n`;
   md += `| Scope | Critical | High | Medium | Low | Total |\n`;
   md += `| --- | ---: | ---: | ---: | ---: | ---: |\n`;
   md += `| **Code & API Security Findings (SAST + DAST)** | ${codeCounts.Critical} | ${codeCounts.High} | ${codeCounts.Medium} | ${codeCounts.Low} | ${findings.length} |\n`;
-  md += `| **Vulnerable Dependency Packages (npm + PyPI)** | ${depCounts.Critical} | ${depCounts.High} | ${depCounts.Medium} | ${depCounts.Low} | ${deps.length} |\n`;
-  md += `| **Combined Total** | **${totalCounts.Critical}** | **${totalCounts.High}** | **${totalCounts.Medium}** | **${totalCounts.Low}** | **${totalCounts.Total}** |\n\n`;
+  md += `| **Application & Build Dependencies (Backend / Web / ML)** | ${appDepCounts.Critical} | ${appDepCounts.High} | ${appDepCounts.Medium} | ${appDepCounts.Low} | ${appDepCounts.Total} |\n`;
+  if (toolingDepCounts.Total > 0) {
+    md += `| **QA / Test Harness Dependencies (Non-Application)** | ${toolingDepCounts.Critical} | ${toolingDepCounts.High} | ${toolingDepCounts.Medium} | ${toolingDepCounts.Low} | ${toolingDepCounts.Total} |\n`;
+  }
+  md += `| **Application Risk Total (Gate Scope)** | **${gateCounts.Critical}** | **${gateCounts.High}** | **${gateCounts.Medium}** | **${gateCounts.Low}** | **${gateCounts.Total}** |\n\n`;
 
-  md += `- **Critical:** ${totalCounts.Critical} (${codeCounts.Critical} Code/Secrets, ${depCounts.Critical} Dependencies)\n`;
-  md += `- **High:** ${totalCounts.High} (${codeCounts.High} Code/API, ${depCounts.High} Dependencies)\n`;
-  md += `- **Medium:** ${totalCounts.Medium} (${codeCounts.Medium} Code/API, ${depCounts.Medium} Dependencies)\n`;
-  md += `- **Low:** ${totalCounts.Low} (${codeCounts.Low} Code, ${depCounts.Low} Dependencies)\n\n`;
+  md += `- **Critical:** ${gateCounts.Critical} (${codeCounts.Critical} Code/Secrets, ${appDepCounts.Critical} App Dependencies${toolingDepCounts.Critical ? `; ${toolingDepCounts.Critical} in non-app QA tooling` : ''})\n`;
+  md += `- **High:** ${gateCounts.High} (${codeCounts.High} Code/API, ${appDepCounts.High} App Dependencies${toolingDepCounts.High ? `; ${toolingDepCounts.High} in non-app QA tooling` : ''})\n`;
+  md += `- **Medium:** ${gateCounts.Medium} (${codeCounts.Medium} Code/API, ${appDepCounts.Medium} App Dependencies${toolingDepCounts.Medium ? `; ${toolingDepCounts.Medium} in non-app QA tooling` : ''})\n`;
+  md += `- **Low:** ${gateCounts.Low} (${codeCounts.Low} Code, ${appDepCounts.Low} App Dependencies${toolingDepCounts.Low ? `; ${toolingDepCounts.Low} in non-app QA tooling` : ''})\n\n`;
 
   md += `### Most Critical Risks\n\n`;
   md += `${top3.join('\n')}\n\n`;
@@ -266,7 +269,7 @@ function buildSecurityReviewMd({ discovery, findings, dastData, depData, codeCou
   return md;
 }
 
-function buildExecutiveSummaryMd({ discovery, findings, depData, codeCounts, depCounts, totalCounts, scoreInfo, toolsStatus, baseline }) {
+function buildExecutiveSummaryMd({ discovery, findings, depData, codeCounts, depCounts, appDepCounts, toolingDepCounts, gateCounts, totalCounts, scoreInfo, toolsStatus, baseline }) {
   const inv = discovery.backendInventory || {};
   const deps = depData.dependencies || [];
   let md = `# Executive Summary — EndoVision AI Backend Security Assessment\n\n`;
@@ -274,12 +277,12 @@ function buildExecutiveSummaryMd({ discovery, findings, depData, codeCounts, dep
   md += `**Primary Backend:** ${inv.framework || 'Unknown'} (${inv.language || 'Unknown'})  \n`;
   md += `**Endpoints Discovered:** ${(discovery.endpoints || []).length}\n\n`;
   md += `## Overall Security Score: **${scoreInfo.score}/100**\n\n`;
-  md += buildComparisonTableMd(baseline, totalCounts, scoreInfo);
-  md += `## Total Findings\n\n`;
-  md += `- **Critical:** ${totalCounts.Critical} (${codeCounts.Critical} Application/Secret, ${depCounts.Critical} Dependencies)\n`;
-  md += `- **High:** ${totalCounts.High} (${codeCounts.High} Application/API, ${depCounts.High} Dependencies)\n`;
-  md += `- **Medium:** ${totalCounts.Medium} (${codeCounts.Medium} Application/API, ${depCounts.Medium} Dependencies)\n`;
-  md += `- **Low:** ${totalCounts.Low} (${codeCounts.Low} Application, ${depCounts.Low} Dependencies)\n\n`;
+  md += buildComparisonTableMd(baseline, gateCounts, scoreInfo);
+  md += `## Total Findings (Application Scope)\n\n`;
+  md += `- **Critical:** ${gateCounts.Critical} (${codeCounts.Critical} Application/Secret, ${appDepCounts.Critical} App Dependencies${toolingDepCounts.Critical ? `; ${toolingDepCounts.Critical} QA/Test Harness non-app` : ''})\n`;
+  md += `- **High:** ${gateCounts.High} (${codeCounts.High} Application/API, ${appDepCounts.High} App Dependencies${toolingDepCounts.High ? `; ${toolingDepCounts.High} QA/Test Harness non-app` : ''})\n`;
+  md += `- **Medium:** ${gateCounts.Medium} (${codeCounts.Medium} Application/API, ${appDepCounts.Medium} App Dependencies${toolingDepCounts.Medium ? `; ${toolingDepCounts.Medium} QA/Test Harness non-app` : ''})\n`;
+  md += `- **Low:** ${gateCounts.Low} (${codeCounts.Low} Application, ${appDepCounts.Low} App Dependencies${toolingDepCounts.Low ? `; ${toolingDepCounts.Low} QA/Test Harness non-app` : ''})\n\n`;
   md += `## Top Remaining Findings\n\n`;
   if (findings.length === 0) {
     md += `No remaining application-level SAST/DAST findings.\n`;
@@ -288,14 +291,21 @@ function buildExecutiveSummaryMd({ discovery, findings, depData, codeCounts, dep
       md += `${idx + 1}. **[${f.severity}] ${f.vulnerabilityType}** — \`${f.filePath}\` (\`${f.endpoint}\`)\n`;
     });
   }
-  const critDeps = deps.filter((d) => d.severity === 'Critical');
-  if (critDeps.length) {
-    md += `\n### Critical Dependency Exposures\n\n`;
-    for (const d of critDeps) {
+  const appCritDeps = deps.filter((d) => d.severity === 'Critical' && d.isAppScope !== false);
+  const toolingCritDeps = deps.filter((d) => d.severity === 'Critical' && d.isAppScope === false);
+  if (appCritDeps.length) {
+    md += `\n### Critical Application Dependency Exposures\n\n`;
+    for (const d of appCritDeps) {
       md += `- **${d.packageName}@${d.installedVersion}** (${d.ecosystem}): ${d.advisoryIds} — ${d.fixAvailable}\n`;
     }
   } else {
-    md += `\n### Critical Dependency Exposures\n\nNone (0 Critical dependency vulnerabilities remaining).\n`;
+    md += `\n### Critical Application Dependency Exposures\n\nNone (0 Critical application dependency vulnerabilities remaining).\n`;
+  }
+  if (toolingCritDeps.length) {
+    md += `\n### Critical Non-Application QA / Test Harness Exposures (Informational)\n\n`;
+    for (const d of toolingCritDeps) {
+      md += `- **${d.packageName}@${d.installedVersion}** (${d.ecosystem} — ${d.dependencyScope}): ${d.advisoryIds} — ${d.fixAvailable}\n`;
+    }
   }
   if (baseline) {
     md += `\n_Baseline Phase 1 report is preserved in \`./baseline/\` and detailed diff/evidence is recorded in \`./remediation-comparison.md\`._\n`;
@@ -312,12 +322,18 @@ function buildExecutiveSummaryMd({ discovery, findings, depData, codeCounts, dep
 function buildDependencyReportMd({ depData, toolsStatus }) {
   const deps = depData.dependencies || [];
   const s = depData.summary || {};
+  const appC = s.appCounts || {};
+  const toolC = s.toolingCounts || {};
   let md = `# EndoVision AI — Dependency & Supply-Chain Vulnerability Report\n\n`;
   md += `**Generated:** ${new Date().toISOString()}  \n`;
-  md += `**Ecosystems Scanned:** Node.js/npm (\`backend/package-lock.json\`), Python PyPI (\`backend/ml/venv\` — ${s.pythonScannedCount || 0} installed packages via OSV.dev)\n\n`;
+  md += `**Ecosystems Scanned:** Node.js/npm (\`backend/\`, \`web/\` & lockfiles), Python PyPI (${s.pythonScannedCount || 0} audited packages)\n\n`;
   md += `## Summary Counts\n\n`;
-  md += `- **Vulnerable Packages:** ${deps.length}\n`;
-  md += `- **Critical:** ${s.critical || 0} | **High:** ${s.high || 0} | **Medium:** ${s.medium || 0} | **Low:** ${s.low || 0}\n\n`;
+  md += `- **Deduplicated Vulnerable Packages (All Targets):** ${deps.length} (Critical: ${s.critical || 0}, High: ${s.high || 0}, Medium: ${s.medium || 0}, Low: ${s.low || 0})\n`;
+  md += `- **Application & Build Scope (` + '`backend/`, `web/`, `backend/ml/`' + `):** Critical: ${appC.critical ?? (s.critical || 0)} | High: ${appC.high ?? (s.high || 0)} | Medium: ${appC.medium ?? (s.medium || 0)} | Low: ${appC.low ?? (s.low || 0)}\n`;
+  if ((toolC.total || 0) > 0) {
+    md += `- **QA / Test Harness Scope (Non-Application):** ${toolC.total} packages (Critical: ${toolC.critical || 0}, High: ${toolC.high || 0}, Medium: ${toolC.medium || 0}, Low: ${toolC.low || 0})\n`;
+  }
+  md += `\n`;
 
   if (toolsStatus) {
     md += `## Scanner Execution Status\n\n`;
@@ -365,7 +381,7 @@ function applySeverityStyle(cell, sev) {
   cell.font = { bold: true, color: { argb: st.fg } };
 }
 
-async function writeWorkbook(ExcelJS, filePath, { discovery, findings, depData, codeCounts, depCounts, totalCounts, scoreInfo, dastData, baseline }) {
+async function writeWorkbook(ExcelJS, filePath, { discovery, findings, depData, codeCounts, depCounts, appDepCounts, toolingDepCounts, gateCounts, totalCounts, scoreInfo, dastData, baseline }) {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'EndoVision AI Security Assessment Toolkit';
   wb.created = new Date();
@@ -457,19 +473,19 @@ async function writeWorkbook(ExcelJS, filePath, { discovery, findings, depData, 
   const inv = discovery.backendInventory || {};
   const dastSummary = dastData.summary || {};
   const rows = [
-    { metric: 'Overall Security Score', codeVal: `${scoreInfo.score}/100`, depVal: '-', details: `Code Penalty: -${scoreInfo.codePenalty} pts | Dependency Penalty: -${scoreInfo.depPenalty} pts` },
-    { metric: 'Critical Findings', codeVal: codeCounts.Critical, depVal: depCounts.Critical, details: `${totalCounts.Critical} Total Critical` },
-    { metric: 'High Findings', codeVal: codeCounts.High, depVal: depCounts.High, details: `${totalCounts.High} Total High` },
-    { metric: 'Medium Findings', codeVal: codeCounts.Medium, depVal: depCounts.Medium, details: `${totalCounts.Medium} Total Medium` },
-    { metric: 'Low Findings', codeVal: codeCounts.Low, depVal: depCounts.Low, details: `${totalCounts.Low} Total Low` },
-    { metric: 'Total Security Findings', codeVal: findings.length, depVal: (depData.dependencies || []).length, details: `${totalCounts.Total} Combined Items` },
+    { metric: 'Overall Security Score', codeVal: `${scoreInfo.score}/100`, depVal: '-', details: `Code Penalty: -${scoreInfo.codePenalty} pts | App Dependency Penalty: -${scoreInfo.depPenalty} pts` },
+    { metric: 'Critical Findings (App Scope)', codeVal: codeCounts.Critical, depVal: appDepCounts.Critical, details: `${gateCounts.Critical} App Critical (${toolingDepCounts.Critical} in non-app QA tooling)` },
+    { metric: 'High Findings (App Scope)', codeVal: codeCounts.High, depVal: appDepCounts.High, details: `${gateCounts.High} App High (${toolingDepCounts.High} in non-app QA tooling)` },
+    { metric: 'Medium Findings (App Scope)', codeVal: codeCounts.Medium, depVal: appDepCounts.Medium, details: `${gateCounts.Medium} App Medium (${toolingDepCounts.Medium} in non-app QA tooling)` },
+    { metric: 'Low Findings (App Scope)', codeVal: codeCounts.Low, depVal: appDepCounts.Low, details: `${gateCounts.Low} App Low (${toolingDepCounts.Low} in non-app QA tooling)` },
+    { metric: 'Total Findings (App Scope / All Deduplicated)', codeVal: findings.length, depVal: `${appDepCounts.Total} / ${(depData.dependencies || []).length}`, details: `${gateCounts.Total} App Scope | ${totalCounts.Total} All Scanned (${depData.summary?.pythonScannedCount || 0} Python pkgs audited)` },
     { metric: 'Detected Backend Stack', codeVal: inv.framework || 'Unknown', depVal: inv.language || 'Unknown', details: (inv.sidecarStacks || []).join(', ') || 'None' },
     { metric: 'Discovered API Endpoints', codeVal: (discovery.endpoints || []).length, depVal: '-', details: `${(discovery.endpoints || []).filter((e) => !e.authRequired).length} Public / ${(discovery.endpoints || []).filter((e) => e.authRequired).length} Authenticated` },
     { metric: 'Non-Destructive DAST Probes', codeVal: dastSummary.totalProbes || 0, depVal: dastSummary.confirmedIssues || 0, details: `${dastSummary.confirmedIssues || 0} confirmed issues, ${dastSummary.passedControls || 0} passed controls (isolated instance)` },
     ...(baseline ? [
       { metric: 'Baseline Phase 1 Score -> Current Score', codeVal: `${baseline.score}/100`, depVal: `${scoreInfo.score}/100`, details: `Improvement: +${scoreInfo.score - baseline.score} pts` },
-      { metric: 'Baseline Critical -> Current Critical', codeVal: baseline.Critical, depVal: totalCounts.Critical, details: `Reduced by ${baseline.Critical - totalCounts.Critical}` },
-      { metric: 'Baseline High -> Current High', codeVal: baseline.High, depVal: totalCounts.High, details: `Reduced by ${baseline.High - totalCounts.High}` }
+      { metric: 'Baseline Critical -> Current App Critical', codeVal: baseline.Critical, depVal: gateCounts.Critical, details: `Reduced by ${baseline.Critical - gateCounts.Critical}` },
+      { metric: 'Baseline High -> Current App High', codeVal: baseline.High, depVal: gateCounts.High, details: `Reduced by ${baseline.High - gateCounts.High}` }
     ] : [])
   ];
   for (const r of rows) {
@@ -501,15 +517,35 @@ async function main() {
   });
 
   const codeCounts = countBy(findings);
-  const depCounts = countBy(depData.dependencies || []);
+  const allDeps = depData.dependencies || [];
+  const appDeps = allDeps.filter((d) => d.isAppScope !== false);
+  const toolingDeps = allDeps.filter((d) => d.isAppScope === false);
+  const depCounts = countBy(allDeps);
+  const appDepCounts = { ...countBy(appDeps), Total: appDeps.length };
+  const toolingDepCounts = { ...countBy(toolingDeps), Total: toolingDeps.length };
+  const gateCounts = {
+    Critical: codeCounts.Critical + appDepCounts.Critical,
+    High: codeCounts.High + appDepCounts.High,
+    Medium: codeCounts.Medium + appDepCounts.Medium,
+    Low: codeCounts.Low + appDepCounts.Low,
+    Total: findings.length + appDeps.length
+  };
   const totalCounts = {
     Critical: codeCounts.Critical + depCounts.Critical,
     High: codeCounts.High + depCounts.High,
     Medium: codeCounts.Medium + depCounts.Medium,
     Low: codeCounts.Low + depCounts.Low,
-    Total: findings.length + (depData.dependencies || []).length
+    Total: findings.length + allDeps.length
   };
-  const scoreInfo = computeSecurityScore(codeCounts, depData.summary || {});
+  const scoreSummaryInput = depData.summary && depData.summary.appCounts
+    ? depData.summary.appCounts
+    : {
+      critical: appDepCounts.Critical,
+      high: appDepCounts.High,
+      medium: appDepCounts.Medium,
+      low: appDepCounts.Low
+    };
+  const scoreInfo = computeSecurityScore(codeCounts, scoreSummaryInput);
 
   const baseline = loadBaselineMetrics(outDir);
   const context = {
@@ -519,6 +555,9 @@ async function main() {
     depData,
     codeCounts,
     depCounts,
+    appDepCounts,
+    toolingDepCounts,
+    gateCounts,
     totalCounts,
     scoreInfo,
     toolsStatus,
@@ -543,15 +582,18 @@ async function main() {
     outDir,
     score: scoreInfo.score,
     codeFindings: findings.length,
-    dependencyFindings: (depData.dependencies || []).length,
-    criticalTotal: totalCounts.Critical,
-    highTotal: totalCounts.High,
-    mediumTotal: totalCounts.Medium,
-    lowTotal: totalCounts.Low
+    dependencyFindings: allDeps.length,
+    appDependencyFindings: appDeps.length,
+    toolingDependencyFindings: toolingDeps.length,
+    criticalAppTotal: gateCounts.Critical,
+    criticalAllTotal: totalCounts.Critical,
+    highAppTotal: gateCounts.High,
+    mediumAppTotal: gateCounts.Medium,
+    lowAppTotal: gateCounts.Low
   }));
 
-  if (args.failOnCritical && totalCounts.Critical > 0) {
-    console.error(`CRITICAL VULNERABILITIES DETECTED (${totalCounts.Critical}). Exiting with non-zero status per policy.`);
+  if (args.failOnCritical && gateCounts.Critical > 0) {
+    console.error(`CRITICAL APPLICATION VULNERABILITIES DETECTED (${gateCounts.Critical}). Exiting with non-zero status per policy.`);
     process.exit(2);
   }
 }

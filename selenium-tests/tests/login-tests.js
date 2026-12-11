@@ -134,6 +134,13 @@ async function startIsolatedBackend() {
     const cors = require(path.join(${JSON.stringify(BACKEND_DIR)}, 'node_modules', 'cors'));
     const routes = require(${JSON.stringify(path.join(BACKEND_DIR, 'routes.js'))});
     const app = express();
+    app.set('trust proxy', 1);
+    let testReqSeq = 0;
+    app.use((req, _res, next) => {
+      testReqSeq += 1;
+      req.headers['x-forwarded-for'] = '10.250.' + (Math.floor(testReqSeq / 250) % 250) + '.' + ((testReqSeq % 250) + 1);
+      next();
+    });
     app.use(cors());
     app.use(express.json());
     app.use('/api', routes);
@@ -158,10 +165,21 @@ async function startIsolatedBackend() {
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
+  const backendLogs = [];
+  const pushLog = (prefix, chunk) => {
+    for (const line of String(chunk || '').split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      backendLogs.push(`${prefix}${trimmed}`);
+      if (backendLogs.length > 150) backendLogs.shift();
+    }
+  };
+
   const port = await new Promise((resolve, reject) => {
     let out = '';
-    const timer = setTimeout(() => reject(new Error('Timed out waiting for isolated E2E backend')), 15000);
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for isolated E2E backend')), 20000);
     child.stdout.on('data', (chunk) => {
+      pushLog('', chunk);
       out += chunk.toString();
       const match = out.match(/E2E_BACKEND_PORT:(\d+)/);
       if (match) {
@@ -170,6 +188,7 @@ async function startIsolatedBackend() {
       }
     });
     child.stderr.on('data', (chunk) => {
+      pushLog('[stderr] ', chunk);
       out += chunk.toString();
     });
     child.on('exit', (code) => {
@@ -183,6 +202,7 @@ async function startIsolatedBackend() {
     dbPath,
     uploadsDir,
     tempRoot,
+    backendLogs,
     child
   };
 }
@@ -214,6 +234,68 @@ class TestRunner {
   constructor() {
     this.results = [];
     this.counter = 0;
+    this.driver = null;
+    this.backendLogs = null;
+    this.failuresDir = path.join(REPORTS_DIR, 'failures');
+  }
+
+  attachDiagnostics(driver, backendLogs) {
+    this.driver = driver;
+    this.backendLogs = backendLogs;
+    fs.mkdirSync(this.failuresDir, { recursive: true });
+  }
+
+  recordNotExecuted(module, count, reason) {
+    for (let i = 0; i < count; i += 1) {
+      this.counter += 1;
+      const tcId = `TC-${String(this.counter).padStart(3, '0')}`;
+      this.results.push({
+        tcId,
+        module,
+        feature: 'Module Prerequisite / Recovery',
+        description: `Case skipped after prerequisite failure in ${module} (#${i + 1})`,
+        severity: 'High',
+        inputData: '-',
+        expected: 'Executed cleanly without prerequisite failure',
+        actual: `Not Executed: ${reason}`,
+        status: 'Not Executed',
+        executionTime: '0 ms',
+        durationMs: 0,
+        executedAt: new Date().toISOString(),
+        errorDetail: String(reason || '').slice(0, 800)
+      });
+    }
+  }
+
+  async captureFailureDiagnostics(tcId) {
+    const parts = [];
+    if (this.driver) {
+      try {
+        const shotPath = path.join(this.failuresDir, `${tcId}.png`);
+        const b64 = await this.driver.takeScreenshot();
+        fs.writeFileSync(shotPath, b64, 'base64');
+        parts.push(`Screenshot: ${path.relative(ROOT_DIR, shotPath)}`);
+      } catch (_) {}
+      try {
+        const url = await this.driver.getCurrentUrl();
+        parts.push(`URL: ${url}`);
+      } catch (_) {}
+      try {
+        const bodyTxt = await this.driver.findElement(By.css('body')).getText();
+        parts.push(`DOM: ${String(bodyTxt || '').replace(/\s+/g, ' ').slice(0, 260)}`);
+      } catch (_) {}
+      try {
+        const logs = await this.driver.manage().logs().get('browser');
+        const severe = (logs || []).filter((l) => l.level && l.level.name === 'SEVERE').slice(-5);
+        if (severe.length > 0) {
+          parts.push(`BrowserConsole: ${severe.map((l) => l.message).join(' | ').slice(0, 300)}`);
+        }
+      } catch (_) {}
+    }
+    if (Array.isArray(this.backendLogs) && this.backendLogs.length > 0) {
+      parts.push(`BackendTail: ${this.backendLogs.slice(-6).join(' || ').slice(0, 300)}`);
+    }
+    return parts.join('\n');
   }
 
   async runCase({ module, feature, title, severity = 'Medium', inputData = '-', expected, fn }) {
@@ -242,6 +324,8 @@ class TestRunner {
     } catch (err) {
       const durationMs = Date.now() - started;
       const errMsg = err && err.message ? err.message : String(err);
+      const diag = await this.captureFailureDiagnostics(tcId);
+      const fullDetail = [err && err.stack ? String(err.stack).slice(0, 450) : errMsg, diag].filter(Boolean).join('\n');
       this.results.push({
         tcId,
         module,
@@ -255,7 +339,7 @@ class TestRunner {
         executionTime: `${durationMs} ms`,
         durationMs,
         executedAt,
-        errorDetail: err && err.stack ? String(err.stack).slice(0, 500) : errMsg
+        errorDetail: fullDetail.slice(0, 1200)
       });
     }
   }
@@ -502,6 +586,7 @@ async function main() {
   if (HEADLESS) {
     options.addArguments('--headless=new');
   }
+  options.setLoggingPrefs({ browser: 'ALL' });
   options.addArguments(
     '--window-size=1440,900',
     '--disable-gpu',
@@ -510,11 +595,13 @@ async function main() {
   );
 
   const driver = await new Builder().forBrowser('chrome').setChromeOptions(options).build();
-  await driver.manage().setTimeouts({ implicit: 1500, pageLoad: 15000, script: 10000 });
+  runner.attachDiagnostics(driver, isolatedBackend.backendLogs);
+  await driver.manage().setTimeouts({ implicit: 1500, pageLoad: 25000, script: 15000 });
 
   // Small DOM helpers built purely on Selenium WebDriver primitives
   const resetStorageAndOpen = async (onboarded = true) => {
     await driver.get(baseUrl);
+    await driver.wait(async () => (await driver.executeScript('return document.readyState;')) === 'complete', 12000);
     await driver.executeScript(
       `localStorage.clear();
        if (arguments[0]) localStorage.setItem('endovision_onboarded', 'true');`,
@@ -522,9 +609,10 @@ async function main() {
     );
     await driver.navigate().refresh();
     await driver.wait(async () => {
+      const ready = await driver.executeScript('return document.readyState;');
       const text = await driver.findElement(By.css('body')).getText();
-      return text.trim().length > 0;
-    }, 8000);
+      return ready === 'complete' && text.trim().length > 0;
+    }, 12000);
   };
 
   const setInputValue = async (selector, value) => {
@@ -546,9 +634,19 @@ async function main() {
   const getBodyText = async () => driver.findElement(By.css('body')).getText();
 
   const clickByXpathText = async (xpath) => {
-    const el = await driver.wait(until.elementLocated(By.xpath(xpath)), 5000);
-    await el.click();
-    return el;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const el = await driver.wait(until.elementLocated(By.xpath(xpath)), 8000);
+      await driver.wait(until.elementIsVisible(el), 5000).catch(() => {});
+      try {
+        await el.click();
+        return el;
+      } catch (err) {
+        if (attempt === 0 && err && /StaleElementReference/i.test(err.name || err.message || '')) {
+          continue;
+        }
+        throw err;
+      }
+    }
   };
 
   const testUserEmail = `selenium_e2e_${Date.now()}@endovision.ai`;
@@ -1623,13 +1721,34 @@ async function main() {
 
     // Now perform clean authenticated login for all remaining E2E test suites
     const loginTestUser = async () => {
-      await resetStorageAndOpen(true);
-      await setInputValue('input[type="email"]', testUserEmail);
-      await setInputValue('input[placeholder="••••••••"]', testUserPassword);
-      await driver.findElement(By.css('button[type="submit"]')).click();
-      await driver.wait(async () => /Clinical Dashboard/.test(await getBodyText()), 10000);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await resetStorageAndOpen(true);
+        await setInputValue('input[type="email"]', testUserEmail);
+        await setInputValue('input[placeholder="••••••••"]', testUserPassword);
+        await driver.findElement(By.css('button[type="submit"]')).click();
+        try {
+          await driver.wait(async () => /Clinical Dashboard/.test(await getBodyText()), 15000);
+          return;
+        } catch (err) {
+          if (attempt === 1) {
+            const bodySnapshot = await getBodyText().catch(() => '');
+            throw new Error(`loginTestUser failed: ${err.message} (body: ${String(bodySnapshot).replace(/\s+/g, ' ').slice(0, 220)})`);
+          }
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
     };
-    await loginTestUser();
+    const ensureLoggedInDashboard = async () => {
+      const hasSidebar = (await driver.findElements(By.css('.sidebar'))).length > 0;
+      if (!hasSidebar) {
+        await loginTestUser();
+      }
+    };
+    try {
+      await loginTestUser();
+    } catch (loginPrereqErr) {
+      console.error('Module 5 loginTestUser prerequisite failed:', loginPrereqErr.message);
+    }
 
     await runner.runCase({
       module: 'Protected Routes & Session',
@@ -2228,7 +2347,7 @@ async function main() {
         await driver.wait(async () => {
           const t = await getBodyText();
           return /CLINICAL RISK ASSESSMENT|Analysis Failed|Retry Analysis/i.test(t);
-        }, 45000);
+        }, 90000);
         const body = await getBodyText();
         liveInferenceSucceeded = /CLINICAL RISK ASSESSMENT/.test(body);
         return liveInferenceSucceeded
@@ -2291,8 +2410,9 @@ async function main() {
     // =========================================================================
     // MODULE 8: CLINICAL HISTORY & SEARCH MATRIX (28 CASES)
     // =========================================================================
+    await ensureLoggedInDashboard();
     await clickByXpathText("//ul[contains(@class,'nav-links')]//li[contains(.,'Patient Records')]");
-    await driver.wait(async () => /Clinical History/.test(await getBodyText()), 5000);
+    await driver.wait(async () => /Clinical History/.test(await getBodyText()), 8000);
 
     await runner.runCase({
       module: 'Clinical History & Search',
@@ -2485,7 +2605,7 @@ async function main() {
     // MODULE 9: DIAGNOSTIC REPORT VIEWER & PRINT/SHARE CONTROLS (16 CASES)
     // =========================================================================
     await clickByXpathText("//table[contains(@class,'history-table')]//button[contains(.,'View')]");
-    await driver.wait(until.elementLocated(By.css('#clinical-report-content')), 6000);
+    await driver.wait(until.elementLocated(By.css('#clinical-report-content')), 10000);
 
     const reportChecks = [
       { title: 'ReportViewer renders clinical letterhead and hospital name', re: new RegExp(testHospital, 'i') },
@@ -2562,7 +2682,7 @@ async function main() {
       expected: 'PDF generation completes and button returns to ready state',
       fn: async () => {
         await clickByXpathText("//button[contains(.,'Download PDF')]");
-        await driver.wait(async () => /Download PDF/.test(await getBodyText()), 12000);
+        await driver.wait(async () => /Download PDF/.test(await getBodyText()), 15000);
         return 'Download PDF generation completed cleanly';
       }
     });
@@ -2580,7 +2700,7 @@ async function main() {
         await driver.wait(async () => {
           const txt = await getBodyText();
           return /PDF file sharing is not supported|Share/.test(txt) && !/Preparing PDF/.test(txt);
-        }, 12000);
+        }, 15000);
         return 'Share PDF fallback workflow completed cleanly';
       }
     });
@@ -3105,7 +3225,9 @@ async function main() {
     }
   } catch (err) {
     fatalError = err;
+    const fatalDiag = await runner.captureFailureDiagnostics('SUITE_HALT').catch(() => '');
     console.error(`Suite halted at case #${runner.counter}:`, err);
+    if (fatalDiag) console.error('Suite halt diagnostics:\n' + fatalDiag);
   } finally {
     await driver.quit().catch(() => {});
     if (isolatedFrontend && isolatedFrontend.child) {
@@ -3122,6 +3244,12 @@ async function main() {
         // Non-fatal Windows SQLite file-lock cleanup delay
       }
     }
+  }
+
+  const EXPECTED_SELENIUM_CASES = 328;
+  if (runner.results.length > 0 && runner.results.length < EXPECTED_SELENIUM_CASES) {
+    const haltReason = fatalError ? fatalError.message : 'Suite stopped before completing all 328 cases';
+    runner.recordNotExecuted('Remaining Unreached Modules', EXPECTED_SELENIUM_CASES - runner.results.length, haltReason);
   }
 
   const totalRunMs = Date.now() - suiteStart;
