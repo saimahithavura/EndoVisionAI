@@ -1,0 +1,105 @@
+name: CI/CD Deployment & E2E Testing
+
+on:
+  # Retained for manual trigger only; automatic push/PR testing runs in all-tests.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: 'npm'
+          cache-dependency-path: web/package.json
+
+      - name: Install Web Dependencies
+        working-directory: ./web
+        run: npm ci
+
+      - name: Build Web Application
+        working-directory: ./web
+        run: npm run build
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v4
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './web/dist'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+
+  e2e-tests:
+    needs: build-and-deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        working-directory: ./automation
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify Deployment Availability
+        run: |
+          echo "Verifying deployment at ${{ needs.build-and-deploy.outputs.page_url }}"
+          curl -s --head --fail ${{ needs.build-and-deploy.outputs.page_url }} || exit 1
+
+      - name: Generate 400+ Test Cases Data
+        working-directory: ./automation
+        run: python utils/test_data_generator.py
+
+      - name: Run Selenium E2E Tests
+        working-directory: ./automation
+        env:
+          BASE_URL: ${{ needs.build-and-deploy.outputs.page_url }}
+        run: |
+          pytest tests/ -v -n 4 --html=reports/HTML/execution-report.html --self-contained-html || true
+
+      - name: Generate Excel & JSON Reports
+        working-directory: ./automation
+        run: python utils/report_generator.py
+
+      - name: Upload Test Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-test-reports
+          path: |
+            automation/reports/
+            automation/screenshots/
+            automation/logs/
+            automation/Test Results/
+          retention-days: 30
+
+      - name: Publish GitHub Summary
+        if: always()
+        run: cat automation/reports/Summary/summary.md >> $GITHUB_STEP_SUMMARY

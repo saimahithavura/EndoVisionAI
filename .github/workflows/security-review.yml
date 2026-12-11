@@ -1,0 +1,157 @@
+name: Automated Backend Security Review
+
+on:
+  # Retained for standalone manual trigger; automatic push/PR security runs inside all-tests.yml
+  workflow_dispatch:
+    inputs:
+      api_target_url:
+        description: 'Optional live non-production API URL for non-destructive read-only DAST checks'
+        required: false
+        default: ''
+      fail_on_critical:
+        description: 'Fail workflow if Critical vulnerabilities are found (true/false)'
+        required: false
+        default: 'true'
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  security-review:
+    name: Discover Stack, SAST, Dependencies, DAST & Report
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Security Report Generator Dependencies
+        working-directory: ./scripts/security
+        run: npm install --no-audit --no-fund
+
+      - name: Auto-Detect Backend Technology Stack
+        id: detect
+        run: |
+          mkdir -p .security-tmp
+          DETECT_OUT=$(node scripts/security/detect-stack.js --root . --out .security-tmp/discovery.json)
+          echo "$DETECT_OUT"
+          FRAMEWORK=$(node -e "const d=JSON.parse(process.argv[1]); console.log(d.primaryFramework||'Unknown')" "$DETECT_OUT")
+          BASE_DIR=$(node -e "const fs=require('fs'); const d=JSON.parse(fs.readFileSync('.security-tmp/discovery.json','utf8')); console.log((d.primaryStack&&d.primaryStack.baseDir)||'')" )
+          echo "framework=$FRAMEWORK" >> "$GITHUB_OUTPUT"
+          echo "base_dir=$BASE_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Run Gitleaks Secret Scan
+        uses: gitleaks/gitleaks-action@v2
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_SUMMARY: 'false'
+        with:
+          args: '--report-format=json --report-path=.security-tmp/gitleaks.json'
+
+      - name: Run Semgrep SAST Scan (Auto Config)
+        continue-on-error: true
+        run: |
+          python3 -m pip install --quiet semgrep || true
+          if command -v semgrep >/dev/null 2>&1; then
+            semgrep scan --config auto --json --output .security-tmp/semgrep.json --exclude node_modules --exclude venv --exclude web/dist || true
+          fi
+
+      - name: Run Trivy Vulnerability & Misconfiguration Scan
+        uses: aquasecurity/trivy-action@0.28.0
+        continue-on-error: true
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'json'
+          output: '.security-tmp/trivy.json'
+          severity: 'CRITICAL,HIGH,MEDIUM,LOW'
+          ignore-unfixed: false
+
+      - name: Run Native Ecosystem Dependency Audits
+        continue-on-error: true
+        run: |
+          if [ -n "${{ steps.detect.outputs.base_dir }}" ] && [ -f "${{ steps.detect.outputs.base_dir }}/package-lock.json" ]; then
+            (cd "${{ steps.detect.outputs.base_dir }}" && npm audit --json > "../../.security-tmp/npm-audit.json" || true)
+          elif [ -f "package-lock.json" ]; then
+            npm audit --json > ".security-tmp/npm-audit.json" || true
+          fi
+
+          if ls requirements*.txt backend/ml/requirements*.txt 2>/dev/null | head -n 1 >/dev/null; then
+            python3 -m pip install --quiet pip-audit || true
+            REQ_FILE=$(ls backend/ml/requirements.txt requirements.txt 2>/dev/null | head -n 1)
+            if [ -n "$REQ_FILE" ]; then
+              pip-audit -r "$REQ_FILE" --format json -o .security-tmp/pip-audit.json || true
+            fi
+          fi
+
+      - name: Run Portable Stack-Agnostic SAST Scanner
+        run: |
+          ARGS="--root . --out .security-tmp/sast.json"
+          [ -f .security-tmp/semgrep.json ] && ARGS="$ARGS --semgrep-json .security-tmp/semgrep.json"
+          [ -f .security-tmp/gitleaks.json ] && ARGS="$ARGS --gitleaks-json .security-tmp/gitleaks.json"
+          node scripts/security/sast-scan.js $ARGS
+
+      - name: Normalize Dependency Vulnerabilities
+        run: |
+          ARGS="--root . --out .security-tmp/deps.json"
+          [ -f .security-tmp/npm-audit.json ] && ARGS="$ARGS --npm-audit .security-tmp/npm-audit.json"
+          [ -f .security-tmp/trivy.json ] && ARGS="$ARGS --trivy-json .security-tmp/trivy.json"
+          node scripts/security/dependency-scan.js $ARGS
+
+      - name: Run Non-Destructive Live API Security Checks (When Environment Available)
+        continue-on-error: true
+        run: |
+          TARGET_URL="${{ inputs.api_target_url || vars.API_TEST_URL }}"
+          if [ -n "$TARGET_URL" ]; then
+            node scripts/security/api-security-check.js --target "$TARGET_URL" --read-only --out .security-tmp/dast.json
+          elif echo "${{ steps.detect.outputs.framework }}" | grep -qi "Express" && [ -f "${{ steps.detect.outputs.base_dir }}/server.js" ]; then
+            (cd "${{ steps.detect.outputs.base_dir }}" && npm ci --ignore-scripts || npm install --ignore-scripts)
+            node scripts/security/api-security-check.js --spawn-isolated-node "${{ steps.detect.outputs.base_dir }}/server.js" --out .security-tmp/dast.json
+          else
+            echo "No live API URL provided and no isolated auto-boot target configured for ${{ steps.detect.outputs.framework }}; skipping DAST."
+          fi
+
+      - name: Generate Security Reports, Excel Workbooks & Evaluate Gate
+        id: report
+        env:
+          FAIL_GATE: ${{ inputs.fail_on_critical || 'true' }}
+        run: |
+          DAST_ARG=""
+          [ -f .security-tmp/dast.json ] && DAST_ARG="--dast .security-tmp/dast.json"
+          GATE_FLAG=""
+          [ "$FAIL_GATE" = "true" ] && GATE_FLAG="--fail-on-critical"
+          node scripts/security/generate-reports.js \
+            --root . \
+            --discovery .security-tmp/discovery.json \
+            --sast .security-tmp/sast.json \
+            --deps .security-tmp/deps.json \
+            $DAST_ARG \
+            --out-dir "Vulnerability Test Results" \
+            --summary-out ".security-tmp/step-summary.md" \
+            $GATE_FLAG
+
+      - name: Publish GitHub Action Summary
+        if: always()
+        run: |
+          if [ -f .security-tmp/step-summary.md ]; then
+            cat .security-tmp/step-summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Security report generation did not emit summary markdown." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Security Review Reports & Workbooks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-review-reports
+          path: Vulnerability Test Results/
+          retention-days: 30

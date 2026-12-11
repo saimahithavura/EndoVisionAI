@@ -1,0 +1,97 @@
+# Android Studio & Gradle
+*.iml
+.gradle/
+**/build/
+app/build/
+/build
+/captures
+.externalNativeBuild
+.cxx/
+.kotlin/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+/.idea/deploymentTargetSelector.xml
+/.idea/deviceManager.xml
+/.idea/androidTestResultsUserPreferences.xml
+/.idea/shelf/
+
+# Secrets, Credentials & Environment Files
+.env
+.env.*
+!.env.example
+*.env.txt
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*credentials*
+*.secret
+
+# SQLite Databases & Sidecar Files
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+backend/endovision.db*
+
+# Private Patient Radiographs, Avatars & Uploads
+backend/uploads/
+uploads/
+**/uploads/
+
+# ML Datasets & Preview Captures (keep trained weights backend/ml/models/instrument_unet.pth)
+backend/ml/dataset/
+**/dataset/
+backend/ml/preview_instrument_predictions/
+!backend/ml/models/
+!backend/ml/models/*.pth
+
+# Python Virtual Environments & Caches
+backend/ml/venv/
+venv/
+.venv/
+**/venv/
+__pycache__/
+*.py[cod]
+
+# Node.js & Web Build Outputs
+**/node_modules/
+web/dist/
+dist/
+.vite/
+
+# OS, Temporary & CI Scratch Artifacts
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.bak
+.security-tmp/
+all-test-excel-reports/
+downloaded-artifacts/
+
+# Local test reports and legacy files
+/Vulnerability Test Results/
+/selenium-tests/reports/
+/appium-tests/reports/
+/load-tests/reports/
+/Main.java
+/powershell.cmd
+/demo.html
+/automation/

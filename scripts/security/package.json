@@ -1,0 +1,9 @@
+{
+  "name": "endovision-security-toolkit",
+  "version": "1.0.0",
+  "description": "Stack-agnostic backend security discovery, SAST, non-destructive DAST, dependency normalizer, and Markdown/Excel report generator.",
+  "private": true,
+  "dependencies": {
+    "exceljs": "^4.4.0"
+  }
+}

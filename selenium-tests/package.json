@@ -1,0 +1,14 @@
+{
+  "name": "endovision-selenium-tests",
+  "version": "1.0.0",
+  "description": "Selenium WebDriver E2E test suite and Excel report generator for EndoVision AI Web Frontend",
+  "main": "tests/login-tests.js",
+  "scripts": {
+    "test": "node tests/login-tests.js",
+    "test:e2e": "node tests/login-tests.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "selenium-webdriver": "^4.27.0"
+  }
+}
