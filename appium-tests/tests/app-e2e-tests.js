@@ -2900,6 +2900,11 @@ async function main() {
       }],
       ['Analytics Search Clear', 'Tapping Clear resets Clinical Analytics search back to Idle state', async () => {
         await scrollUpToText('Search', 6);
+        if (isRerunFailed && !hasText(await getXml(), 'content-desc="Clear"')) {
+          await tapByText(`#${appPatientId}`);
+          await waitForText(/INTERACTIVE DENTAL CHART/);
+          await scrollUpToText('Search', 6);
+        }
         await tapByText('Clear');
         const xml = await waitForText(/Enter a Patient ID above/);
         assert.ok(hasText(xml, 'Enter a Patient ID above'));

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,13 +50,13 @@ fun ClinicalAnalyticsScreen(
         )
     )
 
-    var searchQuery by remember { mutableStateOf("") }
-    var activeSearch by remember { mutableStateOf("") }
-    var selectedScan by remember { mutableStateOf<AnalysisRecord?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var activeSearch by rememberSaveable { mutableStateOf("") }
+    var selectedScanId by rememberSaveable { mutableStateOf<Int?>(null) }
 
-    var viewerTab by remember { mutableStateOf("raw") } // raw, contrast, overlay
-    var zoomLevel by remember { mutableFloatStateOf(1f) }
-    var contrastLevel by remember { mutableFloatStateOf(1f) }
+    var viewerTab by rememberSaveable { mutableStateOf("raw") } // raw, contrast, overlay
+    var zoomLevel by rememberSaveable { mutableFloatStateOf(1f) }
+    var contrastLevel by rememberSaveable { mutableFloatStateOf(1f) }
 
     val uniquePatientIds = remember(historyList) {
         historyList.map { it.patientId }.distinct().take(6)
@@ -70,7 +71,7 @@ fun ClinicalAnalyticsScreen(
                 it.patientId.replace(Regex("^#?(PT-)?", RegexOption.IGNORE_CASE), "")
                     .equals(normalized, ignoreCase = true)
         }
-        selectedScan = matches.firstOrNull()
+        selectedScanId = matches.firstOrNull()?.id
     }
 
     val matchingScans = remember(activeSearch, historyList) {
@@ -80,6 +81,10 @@ fun ClinicalAnalyticsScreen(
                 it.patientId.replace(Regex("^#?(PT-)?", RegexOption.IGNORE_CASE), "")
                     .equals(activeSearch, ignoreCase = true)
         }
+    }
+
+    val selectedScan = remember(matchingScans, selectedScanId) {
+        matchingScans.find { it.id == selectedScanId } ?: matchingScans.firstOrNull()
     }
 
     fun extractToothNum(info: String): Int? {
@@ -184,7 +189,7 @@ fun ClinicalAnalyticsScreen(
                                 onClick = {
                                     searchQuery = ""
                                     activeSearch = ""
-                                    selectedScan = null
+                                    selectedScanId = null
                                 }
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "Clear", tint = AppTheme.colors.danger)
@@ -339,7 +344,7 @@ fun ClinicalAnalyticsScreen(
                                                 shape = RoundedCornerShape(6.dp)
                                             )
                                             .clickable(enabled = match != null) {
-                                                if (match != null) selectedScan = match
+                                                if (match != null) selectedScanId = match.id
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -369,7 +374,7 @@ fun ClinicalAnalyticsScreen(
                                                 shape = RoundedCornerShape(6.dp)
                                             )
                                             .clickable(enabled = match != null) {
-                                                if (match != null) selectedScan = match
+                                                if (match != null) selectedScanId = match.id
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -388,7 +393,7 @@ fun ClinicalAnalyticsScreen(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { selectedScan = scan },
+                                    .clickable { selectedScanId = scan.id },
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(1.dp, AppTheme.colors.textSecondary.copy(alpha = 0.15f))

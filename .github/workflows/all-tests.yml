@@ -243,7 +243,7 @@ jobs:
           disable-animations: true
           disable-spellchecker: true
           emulator-boot-timeout: 600
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -cores 4
+          emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -feature -Vulkan -noaudio -no-boot-anim -camera-back none -camera-front none -cores 4
           script: |
             mkdir -p appium-tests/reports/failures
             rm -f appium-tests/reports/*.xlsx appium-tests/reports/failures/*
