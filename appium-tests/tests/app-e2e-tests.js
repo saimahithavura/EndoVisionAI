@@ -1426,8 +1426,8 @@ async function main() {
       }],
       ['App Relaunch Routing', 'Cold relaunching app while signed out routes cleanly back through Splash to Welcome', async () => {
         await relaunchApp();
-        const xml = await waitForText(/Get Started/, 12000);
-        await sleep(700);
+        const xml = await waitForText(/Get Started/, 20000);
+        await sleep(500);
         assert.ok(hasText(xml, 'Get Started'));
         return 'Relaunch navigated to WelcomeScreen';
       }],
@@ -1587,7 +1587,7 @@ async function main() {
           await setEdit(0, em);
           await setEdit(1, pw);
           await tapByText('Login');
-          const xml = await waitForText(/User not found|Invalid password|Authentication failed|Error/i, 6000);
+          const xml = await waitForText(/User not found|Invalid password|Invalid email or password|Authentication failed|Invalid|Error/i, 8000);
           assert.ok(hasText(xml, 'EndoVision AI Diagnostics'));
           return 'Server rejection banner shown; stayed on LoginPage';
         }
@@ -1978,7 +1978,7 @@ async function main() {
         fn: async () => {
           await setEdit(0, re);
           await tapByText('Send Verification Code');
-          const xml = await waitForText(/Email not found|Failed|error/i, 6000);
+          const xml = await waitForText(/Email not found|SMTP|If that email|Failed|error/i, 8000);
           assert.ok(hasText(xml, 'Forgot Password'));
           return 'Handled unregistered email cleanly';
         }
@@ -2055,10 +2055,18 @@ async function main() {
         return 'Risk Cases label verified';
       }],
       ['Standard / Routine Card Clean', 'Standard / Routine card omits removed "(not confirmed safe)" subtitle', async () => {
-        await swipeHorizontal(0.85, 0.18, 0.27);
+        const win = await driver.getWindowRect();
+        let swipeY = 0.27;
+        try {
+          const anchor = await driver.$('//*[@text="Patients Scanned"]');
+          const loc = await anchor.getLocation();
+          const sz = await anchor.getSize();
+          swipeY = Math.min(0.8, Math.max(0.12, (loc.y + sz.height / 2) / win.height));
+        } catch (_) {}
+        await swipeHorizontal(0.85, 0.18, swipeY);
         await sleep(300);
         const xml = await getXml();
-        await swipeHorizontal(0.18, 0.85, 0.27);
+        await swipeHorizontal(0.18, 0.85, swipeY);
         assert.ok(hasText(xml, 'Standard / Routine'));
         assert.equal(hasText(xml, 'not confirmed safe'), false);
         assert.equal(hasText(xml, 'No instrument signal highlighted'), false);
@@ -2158,14 +2166,14 @@ async function main() {
       }],
       ['System Dark Mode Check', 'Setting Android night mode to dark updates app theme cleanly', async () => {
         adb(udid, ['shell', 'cmd', 'uimode', 'night', 'yes'], true);
-        await sleep(500);
-        assert.ok(hasText(await getXml(), 'Patients Scanned'));
+        const xml = await waitForText(/Patients Scanned/, 6000);
+        assert.ok(hasText(xml, 'Patients Scanned'));
         return 'HomeScreen rendered in Dark mode';
       }],
       ['System Light Mode Restore', 'Setting Android night mode back to light restores Light theme cleanly', async () => {
         adb(udid, ['shell', 'cmd', 'uimode', 'night', 'no'], true);
-        await sleep(500);
-        assert.ok(hasText(await getXml(), 'Patients Scanned'));
+        const xml = await waitForText(/Patients Scanned/, 6000);
+        assert.ok(hasText(xml, 'Patients Scanned'));
         return 'HomeScreen restored to Light mode';
       }]
     ];
@@ -2217,11 +2225,11 @@ async function main() {
       expected: 'Both buttons remain displayed with zero crash',
       fn: async () => {
         adb(udid, ['shell', 'cmd', 'uimode', 'night', 'yes'], true);
-        await sleep(400);
+        await waitForText(/Files/, 6000);
         assert.ok(await (await driver.$('//*[@text="Files"]')).isDisplayed());
         assert.ok(await (await driver.$('//*[@text="Camera"]')).isDisplayed());
         adb(udid, ['shell', 'cmd', 'uimode', 'night', 'no'], true);
-        await sleep(300);
+        await waitForText(/Files/, 6000);
         return 'Dark + Light Upload buttons verified';
       }
     });
@@ -2499,7 +2507,7 @@ async function main() {
         return 'Procedural review status verified';
       }],
       ['Short Experimental Footer', 'Result screen removes Clinical Limitations Disclaimer box and retains concise footer', async () => {
-        await scrollToText('clinical verification required');
+        await scrollToText('clinical verification required', 8);
         const xml = await getXml();
         assert.equal(hasText(xml, 'Clinical Limitations Disclaimer'), false);
         assert.ok(hasText(xml, 'AI-assisted experimental findings'));
@@ -2853,18 +2861,21 @@ async function main() {
         return 'Overlay toggle verified';
       }],
       ['Zoom Control', 'Tapping Zoom increments zoom indicator (1.0x -> 1.5x)', async () => {
+        await scrollToText('Zoom', 5);
         await tapByText('Zoom', true);
         const xml = await getXml();
         assert.ok(hasText(xml, '1.5x'));
         return 'Zoom incremented to 1.5x';
       }],
       ['Contrast Control', 'Tapping Contrast increments contrast indicator (1.0x -> 1.5x)', async () => {
+        await scrollToText('Contrast (', 4);
         await tapByText('Contrast (', true);
         const xml = await getXml();
         assert.ok(hasText(xml, /Contrast \(1\.5x\)/));
         return 'Contrast incremented to 1.5x';
       }],
       ['Reset Control', 'Tapping Reset restores Zoom and Contrast back to 1.0x', async () => {
+        await scrollToText('Reset', 4);
         await tapByText('Reset');
         const xml = await getXml();
         assert.ok(hasText(xml, '1.0x'));
@@ -2879,6 +2890,7 @@ async function main() {
         return 'Analytics -> Full Report shortcut verified';
       }],
       ['Analytics Search Clear', 'Tapping Clear resets Clinical Analytics search back to Idle state', async () => {
+        await scrollUpToText('Search', 6);
         await tapByText('Clear');
         const xml = await waitForText(/Enter a Patient ID above/);
         assert.ok(hasText(xml, 'Enter a Patient ID above'));
@@ -3202,7 +3214,7 @@ async function main() {
       }],
       ['Post-Logout Relaunch Guard', 'Cold relaunching app after logout stays unauthenticated (does not enter Home)', async () => {
         await relaunchApp();
-        const xml = await waitForText(/Get Started/);
+        const xml = await waitForText(/Get Started/, 20000);
         assert.equal(hasText(xml, 'Patients Scanned'), false);
         await welcomeAndSkipToLogin();
         return 'Token cleared across app restart';

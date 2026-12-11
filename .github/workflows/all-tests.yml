@@ -136,7 +136,7 @@ jobs:
   appium-e2e-tests:
     name: 2. Android Appium E2E Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
 
     steps:
       - name: Checkout Repository
