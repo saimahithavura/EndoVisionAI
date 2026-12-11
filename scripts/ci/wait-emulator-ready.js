@@ -51,8 +51,17 @@ async function main() {
   adb(['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], true);
   adb(['shell', 'input', 'keyevent', 'KEYCODE_HOME'], true);
 
-  // Allow Launcher and system_server background services a brief settle window after boot_completed
-  await sleep(2500);
+  // Settle and verify no cold-boot "Application Not Responding" dialog is holding focus
+  const uiDeadline = Date.now() + 60000;
+  for (let i = 0; Date.now() < uiDeadline; i += 1) {
+    await sleep(3000);
+    const focus = adb(['shell', 'dumpsys', 'window', 'windows'], true);
+    if (!/Application Not Responding/i.test(focus)) {
+      break;
+    }
+    console.warn(`[wait-emulator-ready] System ANR window still active post-boot (attempt ${i + 1}); waiting for system_server settle...`);
+    adb(['shell', 'input', 'keyevent', 'KEYCODE_BACK'], true);
+  }
   console.log('Android emulator is booted and PackageManager is ready.');
 }
 

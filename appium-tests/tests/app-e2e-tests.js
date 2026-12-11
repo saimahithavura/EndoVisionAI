@@ -1319,25 +1319,34 @@ async function main() {
         throw new Error(`Isolated Appium backend health check failed before suite start: ${JSON.stringify(backendHealth)}`);
       }
       // Bounded cold-boot Android system ANR recovery (never hides com.example.endovisionai ANRs)
-      const launchDeadline = Date.now() + 35000;
+      const launchDeadline = Date.now() + 60000;
       let sysAnrDismissals = 0;
       while (Date.now() < launchDeadline) {
         const xml = await getXml().catch(() => '');
         if (/Welcome to|AI PRECISION|Get Started/.test(xml)) break;
-        if (/(?:Process system|System UI)\s+isn't responding/i.test(xml) && sysAnrDismissals < 2) {
+        if (/(?:Process system|System UI)\s+isn't responding/i.test(xml) && sysAnrDismissals < 5) {
           sysAnrDismissals += 1;
-          console.warn(`[Preflight] Dismissing cold-boot system ANR dialog (attempt ${sysAnrDismissals}/2)...`);
-          await tapByText('Wait', false, false, 2000).catch(() => {});
-          await sleep(2000);
+          console.warn(`[Preflight] Dismissing cold-boot system ANR dialog (attempt ${sysAnrDismissals}/5)...`);
+          try {
+            const waitBtn = await driver.$('//*[@resource-id="android:id/aerr_wait" or @text="Wait" or @text="WAIT"]');
+            if (await waitBtn.isExisting()) {
+              await waitBtn.click();
+            } else {
+              await tapByText('Wait', false, false, 2000).catch(() => {});
+            }
+          } catch (_) {
+            await tapByText('Wait', false, false, 2000).catch(() => {});
+          }
+          await sleep(5000);
           adb(udid, ['shell', 'am', 'start', '-W', '-n', `${APP_PACKAGE}/${APP_ACTIVITY}`], true);
           continue;
         }
         if (/EndoVision\s+AI\s+isn't responding/i.test(xml)) {
           throw new Error('Application ANR detected during launch: EndoVision AI isn\'t responding');
         }
-        await sleep(800);
+        await sleep(1000);
       }
-      await waitForText(/Welcome to|AI PRECISION|Get Started/, 15000);
+      await waitForText(/Welcome to|AI PRECISION|Get Started/, 20000);
     await sleep(700);
     const welcomeXml = await getXml();
 

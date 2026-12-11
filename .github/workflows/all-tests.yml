@@ -173,7 +173,8 @@ jobs:
       - name: Build Android Debug APK
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug --parallel
+          ./gradlew assembleDebug --parallel --no-daemon
+          ./gradlew --stop || true
 
       - name: Install CPU-Only Python ML Dependencies
         run: |
@@ -232,10 +233,10 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
-          target: google_apis
+          target: default
           arch: x86_64
           cores: 4
-          ram-size: 6144M
+          ram-size: 4096M
           heap-size: 512M
           disk-size: 4096M
           profile: pixel_6
