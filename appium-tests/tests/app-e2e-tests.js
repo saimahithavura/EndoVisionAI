@@ -1014,7 +1014,7 @@ async function main() {
       'appium:appActivity': APP_ACTIVITY,
       'appium:noReset': true,
       'appium:forceAppLaunch': true,
-      'appium:waitForIdleTimeout': 300,
+      'appium:waitForIdleTimeout': 50,
       'appium:unicodeKeyboard': true,
       'appium:resetKeyboard': true,
       'appium:autoGrantPermissions': true,
@@ -1022,7 +1022,7 @@ async function main() {
       'appium:newCommandTimeout': 120
     }
   });
-  await driver.updateSettings({ waitForIdleTimeout: 300 });
+  await driver.updateSettings({ waitForIdleTimeout: 50 });
   runner.attachDiagnostics(driver, udid, isolatedBackend.backendLogs);
   adb(udid, ['shell', 'cmd', 'statusbar', 'collapse'], true);
   adb(udid, ['shell', 'am', 'start', '-W', '-n', `${APP_PACKAGE}/${APP_ACTIVITY}`], true);
@@ -1047,7 +1047,7 @@ async function main() {
     while (Date.now() - start < timeoutMs) {
       lastXml = await getXml();
       if (regex.test(lastXml)) return lastXml;
-      await sleep(250);
+      await sleep(120);
     }
     const tokens = [...lastXml.matchAll(/(?:text|content-desc)="([^"]+)"/g)].map((m) => m[1]).filter(Boolean);
     throw new Error(`Timed out waiting for ${regex} (saw texts: ${tokens.slice(0, 20).join(' | ')})`);
@@ -1075,7 +1075,7 @@ async function main() {
       } catch (err) {
         lastErr = err;
       }
-      await sleep(200);
+      await sleep(100);
     }
     throw lastErr || new Error(`element ("${xpath}") still not existing after ${timeoutMs}ms`);
   };

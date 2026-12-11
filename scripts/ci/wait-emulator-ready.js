@@ -52,7 +52,7 @@ async function main() {
   adb(['shell', 'input', 'keyevent', 'KEYCODE_HOME'], true);
 
   // Allow Launcher and system_server background services a brief settle window after boot_completed
-  await sleep(6000);
+  await sleep(2500);
   console.log('Android emulator is booted and PackageManager is ready.');
 }
 
