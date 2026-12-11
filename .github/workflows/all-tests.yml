@@ -235,29 +235,7 @@ jobs:
           script: |
             mkdir -p appium-tests/reports/failures
             rm -f appium-tests/reports/*.xlsx appium-tests/reports/failures/*
-
-            echo "Waiting for Android sys.boot_completed and PackageManager readiness..."
-            adb wait-for-device
-            BOOT_WAIT=0
-            until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && \
-                  [ "$(adb shell getprop dev.bootcomplete 2>/dev/null | tr -d '\r')" = "1" ] && \
-                  adb shell pm path android >/dev/null 2>&1; do
-              BOOT_WAIT=$((BOOT_WAIT + 2))
-              if [ "$BOOT_WAIT" -ge 180 ]; then
-                echo "Emulator boot readiness timed out after 180s" >&2
-                adb logcat -d -t 200 > appium-tests/reports/failures/boot_logcat.txt || true
-                exit 1
-              fi
-              sleep 2
-            done
-
-            adb shell settings put global window_animation_scale 0 || true
-            adb shell settings put global transition_animation_scale 0 || true
-            adb shell settings put global animator_duration_scale 0 || true
-            adb shell wm dismiss-keyguard || true
-            adb shell input keyevent KEYCODE_HOME || true
-            sleep 5
-
+            node scripts/ci/wait-emulator-ready.js
             adb install -r -g app/build/outputs/apk/debug/app-debug.apk
             adb shell pm path com.example.endovisionai
             PYTHON_BIN="$(which python)" node appium-tests/tests/app-e2e-tests.js
