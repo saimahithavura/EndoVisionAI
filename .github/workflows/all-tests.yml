@@ -54,21 +54,54 @@ jobs:
       - name: Setup Chrome & ChromeDriver
         uses: browser-actions/setup-chrome@v1
 
-      - name: Install Python ML Dependencies
+      - name: Check Runner Disk Space Before ML Install
+        run: df -h
+
+      - name: Install CPU-Only Python ML Dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/ml/requirements.txt
+          python -m pip install --no-cache-dir --upgrade pip
+          python -m pip install --no-cache-dir -r backend/ml/requirements-ci.txt
+          df -h
+
+      - name: Verify CPU-Only PyTorch & U-Net Inference
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import cv2
+          import numpy as np
+          import torch
+
+          print('Python:', sys.version)
+          print('torch:', torch.__version__, 'cuda_available:', torch.cuda.is_available())
+          assert '+cpu' in torch.__version__, f'Expected CPU torch build, got {torch.__version__}'
+          assert not torch.cuda.is_available(), 'CUDA should not be active in CPU CI build'
+
+          with tempfile.TemporaryDirectory() as tmp:
+              img_path = os.path.join(tmp, 'smoke_xray.png')
+              img = np.full((384, 384), 120, dtype=np.uint8)
+              cv2.rectangle(img, (170, 80), (210, 300), 210, -1)
+              assert cv2.imwrite(img_path, img)
+              out = subprocess.check_output([sys.executable, 'backend/ml/inference.py', img_path], text=True)
+              payload = json.loads(out)
+              assert 'maxProbability' in payload and 'overlayFilename' in payload, payload
+              print('U-Net CPU inference smoke OK:', payload['maxProbability'], payload['overlayFilename'])
+          PY
 
       - name: Install Backend, Web & Selenium Dependencies
         run: |
-          (cd backend && (npm ci || npm install))
-          (cd web && (npm ci || npm install))
-          (cd selenium-tests && (npm ci || npm install))
+          (cd backend && (npm ci --no-audit --no-fund || npm install --no-audit --no-fund))
+          (cd web && (npm ci --no-audit --no-fund || npm install --no-audit --no-fund))
+          (cd selenium-tests && (npm ci --no-audit --no-fund || npm install --no-audit --no-fund))
 
       - name: Run Selenium E2E Suite (300+ Cases)
         env:
           HEADLESS: 'true'
         run: |
+          mkdir -p selenium-tests/reports
           rm -f selenium-tests/reports/*.xlsx
           echo "PYTHON_BIN=$(which python)" >> "$GITHUB_ENV"
           PYTHON_BIN="$(which python)" node selenium-tests/tests/login-tests.js
@@ -109,6 +142,12 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Free Non-Android Runner Disk Space & Check Diagnostics
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost || true
+          df -h
+
       - name: Setup Gradle & Build Debug APK
         uses: gradle/actions/setup-gradle@v4
       - name: Build Android Debug APK
@@ -116,13 +155,52 @@ jobs:
           chmod +x ./gradlew
           ./gradlew assembleDebug
 
-      - name: Install Python ML, Backend & Appium Dependencies
+      - name: Install CPU-Only Python ML Dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/ml/requirements.txt
-          (cd backend && (npm ci || npm install))
-          (cd appium-tests && (npm ci || npm install))
-          (cd appium-tests && (npx appium driver install uiautomator2 || true))
+          python -m pip install --no-cache-dir --upgrade pip
+          python -m pip install --no-cache-dir -r backend/ml/requirements-ci.txt
+          df -h
+
+      - name: Verify CPU-Only PyTorch & U-Net Model Load
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import cv2
+          import numpy as np
+          import torch
+
+          print('torch:', torch.__version__, 'cuda_available:', torch.cuda.is_available())
+          assert '+cpu' in torch.__version__, f'Expected CPU torch build, got {torch.__version__}'
+          assert not torch.cuda.is_available(), 'CUDA should not be active in CPU CI build'
+
+          with tempfile.TemporaryDirectory() as tmp:
+              img_path = os.path.join(tmp, 'smoke_xray.png')
+              img = np.full((384, 384), 120, dtype=np.uint8)
+              cv2.rectangle(img, (170, 80), (210, 300), 210, -1)
+              assert cv2.imwrite(img_path, img)
+              out = subprocess.check_output([sys.executable, 'backend/ml/inference.py', img_path], text=True)
+              payload = json.loads(out)
+              assert 'maxProbability' in payload and 'overlayFilename' in payload, payload
+              print('U-Net CPU inference smoke OK:', payload['maxProbability'], payload['overlayFilename'])
+          PY
+
+      - name: Install Backend & Appium Node.js Dependencies
+        run: |
+          (cd backend && (npm ci --no-audit --no-fund || npm install --no-audit --no-fund))
+          (cd appium-tests && (npm ci --no-audit --no-fund || npm install --no-audit --no-fund))
+
+      - name: Install & Verify Appium UiAutomator2 Driver
+        run: |
+          cd appium-tests
+          if ! npx appium driver list --installed 2>&1 | grep -qi "uiautomator2"; then
+            npx appium driver install uiautomator2
+          fi
+          npx appium driver list --installed
+          df -h
 
       - name: Enable KVM Acceleration for Android Emulator
         run: |
@@ -141,7 +219,11 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |
+            mkdir -p appium-tests/reports
             rm -f appium-tests/reports/*.xlsx
+            adb wait-for-device
+            adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm path com.example.endovisionai
             PYTHON_BIN="$(which python)" node appium-tests/tests/app-e2e-tests.js
 
       - name: Upload Appium Excel Report Artifact
@@ -196,16 +278,15 @@ jobs:
           args: '--report-format=json --report-path=.security-tmp/gitleaks.json'
 
       - name: Run Semgrep SAST Scan
+        id: semgrep
         continue-on-error: true
         run: |
-          pip install --quiet semgrep || true
-          if command -v semgrep >/dev/null 2>&1; then
-            semgrep scan --config auto --json --output .security-tmp/semgrep.json --exclude node_modules --exclude venv --exclude web/dist || true
-          fi
+          python -m pip install --no-cache-dir --quiet semgrep
+          semgrep scan --config auto --json --output .security-tmp/semgrep.json --exclude node_modules --exclude venv --exclude web/dist
 
       - name: Run Trivy Vulnerability Scan
-        uses: aquasecurity/trivy-action@0.28.0
-        continue-on-error: true
+        id: trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: 'fs'
           scan-ref: '.'
@@ -218,12 +299,31 @@ jobs:
         env:
           FAIL_GATE: ${{ inputs.fail_on_critical_security || 'true' }}
         run: |
+          mkdir -p "Vulnerability Test Results"
           rm -f "Vulnerability Test Results"/*.xlsx
           (cd backend && npm audit --json > ../.security-tmp/npm-audit.json || true)
+
+          python -m pip install --no-cache-dir --quiet pip-audit || true
+          if command -v pip-audit >/dev/null 2>&1; then
+            set +e
+            pip-audit -r backend/ml/requirements.txt --format json -o .security-tmp/pip-audit.json
+            PIP_AUDIT_RC=$?
+            set -e
+            if [ "$PIP_AUDIT_RC" -gt 1 ]; then
+              echo "pip-audit scanner execution error (exit $PIP_AUDIT_RC)" >&2
+              exit "$PIP_AUDIT_RC"
+            fi
+          fi
+
           SAST_ARGS="--root . --out .security-tmp/sast.json"
           [ -f .security-tmp/semgrep.json ] && SAST_ARGS="$SAST_ARGS --semgrep-json .security-tmp/semgrep.json"
           [ -f .security-tmp/gitleaks.json ] && SAST_ARGS="$SAST_ARGS --gitleaks-json .security-tmp/gitleaks.json"
           node scripts/security/sast-scan.js $SAST_ARGS
+
+          if [ ! -f .security-tmp/trivy.json ]; then
+            echo "Trivy report .security-tmp/trivy.json missing — scanner execution failed." >&2
+            exit 1
+          fi
 
           DEP_ARGS="--root . --out .security-tmp/deps.json"
           [ -f .security-tmp/npm-audit.json ] && DEP_ARGS="$DEP_ARGS --npm-audit .security-tmp/npm-audit.json"
@@ -281,6 +381,7 @@ jobs:
           LOAD_VUS: ${{ inputs.load_test_vus || '100' }}
           LOAD_DURATION: ${{ inputs.load_test_duration_sec || '60' }}
         run: |
+          mkdir -p load-tests/reports
           rm -f load-tests/reports/*.xlsx load-tests/reports/*.md load-tests/reports/*.json
           node load-tests/baseline-load-test.js --vus "$LOAD_VUS" --duration "$LOAD_DURATION"
 
@@ -334,6 +435,20 @@ jobs:
           else
             echo "No .xlsx files collected." >> "$GITHUB_STEP_SUMMARY"
           fi
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Expected Report Completeness Check" >> "$GITHUB_STEP_SUMMARY"
+          for expected in \
+            "EndoVisionAI_Selenium_E2E_Report.xlsx" \
+            "EndoVisionAI_Appium_E2E_Report.xlsx" \
+            "findings.xlsx" \
+            "endpoint-inventory.xlsx" \
+            "baseline-load-report.xlsx"; do
+            if [ -f "all-test-excel-reports/$expected" ]; then
+              echo "- [OK] $expected" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- [MISSING] $expected" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
 
       - name: Upload All Excel Test Reports (Single Download ZIP)
         if: always()

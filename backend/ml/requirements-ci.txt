@@ -1,0 +1,9 @@
+# Minimal CPU-only inference dependencies for GitHub Actions CI (Python 3.11)
+# Uses official PyTorch CPU wheel index to avoid multi-GB NVIDIA CUDA/Triton packages
+# and excludes training-only libraries not needed by backend/ml/inference.py.
+--index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://pypi.org/simple
+torch==2.15.0+cpu
+torchvision==0.29.1+cpu
+numpy==1.26.4
+opencv-python-headless==4.9.0.80

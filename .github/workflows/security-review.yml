@@ -60,14 +60,14 @@ jobs:
       - name: Run Semgrep SAST Scan (Auto Config)
         continue-on-error: true
         run: |
-          python3 -m pip install --quiet semgrep || true
+          python3 -m pip install --no-cache-dir --quiet semgrep || true
           if command -v semgrep >/dev/null 2>&1; then
             semgrep scan --config auto --json --output .security-tmp/semgrep.json --exclude node_modules --exclude venv --exclude web/dist || true
           fi
 
       - name: Run Trivy Vulnerability & Misconfiguration Scan
-        uses: aquasecurity/trivy-action@0.28.0
-        continue-on-error: true
+        id: trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: 'fs'
           scan-ref: '.'
@@ -86,7 +86,7 @@ jobs:
           fi
 
           if ls requirements*.txt backend/ml/requirements*.txt 2>/dev/null | head -n 1 >/dev/null; then
-            python3 -m pip install --quiet pip-audit || true
+            python3 -m pip install --no-cache-dir --quiet pip-audit || true
             REQ_FILE=$(ls backend/ml/requirements.txt requirements.txt 2>/dev/null | head -n 1)
             if [ -n "$REQ_FILE" ]; then
               pip-audit -r "$REQ_FILE" --format json -o .security-tmp/pip-audit.json || true
@@ -127,6 +127,7 @@ jobs:
         run: |
           DAST_ARG=""
           [ -f .security-tmp/dast.json ] && DAST_ARG="--dast .security-tmp/dast.json"
+          mkdir -p "Vulnerability Test Results"
           GATE_FLAG=""
           [ "$FAIL_GATE" = "true" ] && GATE_FLAG="--fail-on-critical"
           node scripts/security/generate-reports.js \

@@ -111,6 +111,9 @@ function resolveTargetDevice() {
 }
 
 function resolveConfiguredPythonBin() {
+  if (process.env.PYTHON_BIN && process.env.PYTHON_BIN.trim()) {
+    return process.env.PYTHON_BIN.trim();
+  }
   const envFile = path.join(BACKEND_DIR, '.env');
   if (fs.existsSync(envFile)) {
     const content = fs.readFileSync(envFile, 'utf8');
